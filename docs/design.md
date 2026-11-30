@@ -58,13 +58,19 @@ designs that step: Argus takes over probing, alerting and the status page, and G
     SSH*): even a bad image can only run the fixed probe.
 - **State in a ConfigMap, not a PVC.** The only state that must survive a restart is the pgBackRest
   ledger. Keeping it off a PVC removes the Longhorn dependency: a Longhorn monitor should not depend
-  on a Longhorn volume. Rules below.
+  on a Longhorn volume. Rules below. *(Superseded by the owner's decision of 2026-12-01: the ledger
+  moves into Argus's SQLite store on a Longhorn volume; see gatus-replacement.md, Store.)*
 - **Stdlib only**, plus `golang.org/x/crypto/ssh` for host checks. Reuse backrestwatch's hand-written
-  Kubernetes client rather than client-go.
+  Kubernetes client rather than client-go. *(Exception from 2026-12-01: `modernc.org/sqlite` for
+  the store.)*
 - **Config is one strict JSON file** (unknown fields rejected), rendered by the chart with `toJson`.
   Each check is optional.
 
 ## State and single writer
+
+*Superseded once the SQLite store ships (gatus-replacement.md, Store): the ledger is imported from
+the ConfigMap once, and the ConfigMap, its Argo CD ignore rule and its RBAC are removed. The ledger
+semantics below (persist before publishing success, convergence by re-evaluation) still apply.*
 
 backrestwatch's guarantees are kept, with a ConfigMap in place of the flocked file
 (`internal/evidence/store.go`, `internal/monitor/monitor.go:78-95`). No Lease: Argo CD here excludes
@@ -194,7 +200,7 @@ been observed. After a restart, the value `observedSinceSeconds` says how long h
 | `/v1/clusterexternalsecrets/{name}` | `ready` | n/a | `sync_monitor.py` |
 | `/v1/secretstores/{ns}/{name}`, `/v1/clustersecretstores/{name}` | `ready`, for every store whether or not anything references it | n/a | `sync_monitor.py` |
 | `/v1/argocd/{app}` | `sync`: OutOfSync for more than 15m on an app with automated sync, or more than 7 days on a manual app, since `autoSync: false` is the readiness gate and manual apps sit OutOfSync after merges by design. `health`: app-level `status.health` Degraded or Missing, or Progressing for more than 15m (from its `lastTransitionTime`). `operation`: last sync Failed or Error | out-of-sync resource count, manual apps currently OutOfSync, last sync. Argo CD v3.6 stores no per-resource health, so there are no degraded counts | **new** |
-| `/v1/workloads/{ns}`, **deferred to v2** with an explicit short namespace list; parity ships first | `deployments`, `statefulsets`, `daemonsets` (ready against desired), `pods` (CrashLoopBackOff, ImagePullBackOff, Pending > 10m), `restarts` (more than N observed in the window), `oom` (container `lastState.terminated.reason == OOMKilled` with `finishedAt` in the last 24h), `jobs` (failed Jobs that don't belong to a CronJob) | counts per kind, restarts in the window, `restartWindowObservedSeconds` | **new** |
+| `/v1/workloads/{ns}`, **deferred to v2** with an explicit short namespace list; parity ships first. *Dropped on 2026-12-01: vmalert covers these (gatus-replacement.md).* | `deployments`, `statefulsets`, `daemonsets` (ready against desired), `pods` (CrashLoopBackOff, ImagePullBackOff, Pending > 10m), `restarts` (more than N observed in the window), `oom` (container `lastState.terminated.reason == OOMKilled` with `finishedAt` in the last 24h), `jobs` (failed Jobs that don't belong to a CronJob) | counts per kind, restarts in the window, `restartWindowObservedSeconds` | **new** |
 
 `oom` reads each container's last termination from pod status: it needs no history but sees only the
 most recent one. `restarts` compares `restartCount` across samples in memory, keyed by pod UID and
@@ -218,6 +224,10 @@ non-zero when unhealthy. For `pki-lifecycle` it has both of `check_postgres_cert
 Python file.
 
 ## Gatus wiring
+
+*Superseded in two steps by gatus-replacement.md: Argus pages natively for its own collections
+(milestone 1), then replaces Gatus entirely (milestone 2). This section records how Gatus consumed
+Argus until then.*
 
 - **Alerts: an Argus fault pages exactly once.**
   - Per-item endpoints (hosts, nodes, Postgres, pgBackRest repos, Longhorn volumes, CronJobs,
@@ -614,3 +624,14 @@ command.
 **OPS-420 (owner decision, 2026-11-12):** add PVC fill monitoring at 80% for pgdata, Redis and all Longhorn PVCs. This supersedes the earlier omission: direct kubelet stats uses [nodes/stats](https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/), preserving the prohibition on nodes/proxy. The check is optional and disabled by default. An unlisted detached PVC without fresh statistics is unavailable. Explicit `allowUnmounted` claims report `n/a` only when a successful VolumeAttachment inventory shows no attachment to their bound PV. A newly created attachment gets a first-sample grace period bounded by `maxStatsAgeSeconds` and its API creation timestamp, including at response time. Older attachments require statistics; malformed or future timestamps fail. Short scheduled jobs may finish before kubelet measures them, so `n/a` is unmeasured, not proof of low usage. Fresh high, invalid and future readings never get the grace exception. Multiple mounts use the highest fresh usage. Missing measurements reuse the last valid measurement for the same PVC UID only until its original timestamp expires (300 seconds by default); high retained readings still fail. Raw-block usage is `n/a` because no filesystem exists. API errors and missing expected nodes fail closed; an empty PVC inventory cannot pass.
 
 **OPS-462 (2026-11-12):** Gatus judged DNS over HTTPS by HTTP status alone, so an HTTP 200 carrying SERVFAIL stayed green. Gatus cannot decode a binary DNS body, so Argus owns the verdict and Gatus reads `results.answer`. The check uses no Kubernetes API and needs only egress to the resolver and the HTTPS destination.
+
+**Gatus replacement (owner decisions, 2026-11-30 and 2026-12-01):** Argus replaces Gatus entirely,
+as designed in [gatus-replacement.md](gatus-replacement.md), whose review log holds the details.
+These supersede decisions here:
+- State moves from the `argus-state` ConfigMap to a SQLite store on a Longhorn volume, holding the
+  pgBackRest ledger, history, incidents and the notification outbox. The ledger is imported once,
+  then the ConfigMap and its ignore rule are removed. That supersedes *State in a ConfigMap* and
+  *State and single writer*; the ledger semantics stay.
+- `modernc.org/sqlite` is an exception to *Stdlib only*.
+- *Gatus wiring* is replaced by native alerting in Argus.
+- The `workloads` check is dropped, because vmalert covers it.

@@ -6,8 +6,10 @@ This file provides guidance to AI Agents when working with code in this reposito
 
 Argus is a read-only health-check service for the homelab: one static Go binary exposing a
 versioned HTTP/JSON API of detailed per-item checks. [docs/design.md](docs/design.md) is the source
-of truth for the API, the checks, state handling, security and rollout. Its review log records why
-each decision was made; read it before changing a decision.
+of truth for the API, the checks, state handling, security and rollout.
+[docs/gatus-replacement.md](docs/gatus-replacement.md) extends it for replacing Gatus (probes,
+native alerting, the SQLite store, the status page) and names what it supersedes. Their review
+logs record why each decision was made; read them before changing a decision.
 
 ## Related repositories (local clones)
 
@@ -20,8 +22,9 @@ each decision was made; read it before changing a decision.
 
 ## Conventions
 
-- Go standard library only, plus `golang.org/x/crypto/ssh` for the hosts check and
-  `github.com/zekihan/go-commons/metrics` for the internal Prometheus listener. No client-go.
+- Go standard library only, plus `golang.org/x/crypto/ssh` for the hosts check,
+  `github.com/zekihan/go-commons/metrics` for the internal Prometheus listener and
+  `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) for the store. No client-go.
 - Strict JSON config: unknown fields rejected; fields added after a chart release must be optional.
 - Results are fixed reason codes with allowlisted parameters. Never put raw condition messages, API
   response bodies, spec fields or Go error strings into responses or logs.
