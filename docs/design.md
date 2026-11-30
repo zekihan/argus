@@ -24,7 +24,8 @@ Each Python monitor brings its own Deployment, ServiceAccount, RBAC, Service, Ne
 `apps/gatus/templates/*-networkpolicy.yaml`). The goal is one compiled Go service, **Argus**, in a new
 repo `zekihan/argus`. It absorbs backrestwatch and every script above, and exposes a stable
 HTTP/JSON API that is not tied to Gatus. Gatus is only the first consumer; Argus should be able to
-outlive it (an aggregate index and, later, alerting or a UI).
+outlive it (an aggregate index and, later, alerting or a UI). [gatus-replacement.md](gatus-replacement.md)
+designs that step: Argus takes over probing, alerting and the status page, and Gatus is retired.
 
 ## Decisions
 
