@@ -6,7 +6,7 @@ decides; this document extends it and names what it supersedes.
 -->
 # Argus replaces Gatus
 
-Status: proposal (round 0, not yet reviewed).
+Status: proposal. The owner's decisions are recorded in the review log; no review round yet.
 
 ## Context
 
@@ -535,10 +535,10 @@ A group file (one per group, strict JSON):
   - Telegram bot token and chat ID;
   - the GitHub token;
   - the OAuth client ID and secret.
-- **A separate Telegram bot for Argus** (same chat) is recommended. Alertmanager's role reads the
-  Gatus bot token from the `gatus` SOPS document, so retiring that document would otherwise break
-  the second paging path. Separate bots also make the sender obvious and let one be revoked
-  without silencing the other. Creating the bot is an owner action.
+- **A separate Telegram bot for Argus**, sending to the same chat. The sender is obvious, and one
+  bot can be revoked without silencing the other. Creating the bot is an owner action.
+  Alertmanager keeps the existing bot, but its role reads that token from the `gatus` SOPS
+  document, so stage 9 moves it to a document of its own before the `gatus` one is deleted.
 - **mTLS identities.** A new automation identity `argus-cluster-1` in `libs/mtls-policy`, with
   `constraints` (methods and exact paths) on every route it probes. `whoami-mtls` keeps an
   unconstrained rule, so the unlisted-path and unlisted-method checks still exercise Traefik's
@@ -678,7 +678,8 @@ Tests:
       owner's retention decision.
    3. Remove the `gatus-cluster-1` identity and its mtls-pki delivery, the Authelia client and the
       `kube-api-health` objects.
-   4. Re-point Alertmanager's role before deleting the `gatus` SOPS document.
+   4. Move the Alertmanager bot token and chat ID to their own SOPS document and re-point the
+      `alertmanager` role (a Semaphore run) before deleting the `gatus` document.
    5. Update the tests that reference Gatus:
       `tests/gitops/test_gitops_{approver_policy,cronjob_coverage,postgres_names}.py`,
       `libs/mtls-policy`, `platform/{mtls-pki,gatehouse,traefik}` and the app tests that
@@ -686,18 +687,17 @@ Tests:
       `docs/{bootstrap-plan.json,bootstrap-dependencies.md,network-dependency-graph.md}`.
    6. Archive the `zekihan/gatus` fork.
 
-## Open questions for the owner
-
-1. **Telegram bot:** a separate bot for Argus (recommended) or reuse Gatus's?
-2. **Log-derived checks:** move them to `vmalert-logs` (recommended), or keep them in Argus as a
-   `logs` collection of LogsQL counts? Argus would then hold its own `victorialogs` gate.
-3. **vmalert duplicates:** drop them (recommended), or keep them as a delayed backstop with `for`
-   at least twice Argus's window? The backstop doubles messages in long incidents.
-4. **Public watchdog hostname:** a new `argus.noqer.com` (recommended), or a path on
-   `gatus.noqer.com` during the transition?
-5. **Ad-hoc silences:** is the Git `mute` list enough for the first cut, or is
-   `POST /v1/silences` needed now?
-
 ## Review log
 
-None yet.
+**Owner decisions (2026-11-30)**, all as proposed:
+1. **Telegram:** a separate bot for Argus, not a reused Gatus bot → *Security*.
+2. **Log-derived checks:** they go to `vmalert-logs` on CT 116. A `logs` collection in Argus was
+   rejected → *Not in Argus*.
+3. **vmalert duplicates:** dropped once Argus pages natively. A delayed backstop was rejected
+   because it doubles messages in long incidents → *Not in Argus*.
+4. **Watchdog:** it is served on a new hostname, `argus.noqer.com/watchdog`, not under
+   `gatus.noqer.com` → *Watching the watchers*.
+5. **Silences:** the Git `mute` list is enough for the first cut; `POST /v1/silences` stays a
+   later option → *Maintenance windows*.
+6. **Upstreams:** a quiet `stale` result with weekly reminders was added → *Upstreams*,
+   *Policies*.
