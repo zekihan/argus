@@ -345,7 +345,8 @@ The chart renders RBAC from the enabled checks; a disabled check gets no permiss
   Argus container.
 - NetworkPolicy ingress: TCP 8443 from the Gatus pod only. Egress: the Kubernetes API peers
   (`10.43.0.1/32` and `192.168.2.30-32/32:6443`, as in the current `apiPeers`), DNS, and TCP 22 to
-  the host list.
+  the host list. *(Superseded by gatus-replacement.md, Security: ingress from Gatehouse, SDash and
+  vmagent on the new listeners, and the probes' egress.)*
 
 ## Secrets and SSH
 
@@ -512,7 +513,8 @@ The chart renders RBAC from the enabled checks; a disabled check gets no permiss
   and the RBAC/project, inventory and ignore-rule tests above.
 - **Live, per stage:** run the acceptance in stage 5 and step 7.3. Also:
   - renewing the certificate (`cmctl renew`) is picked up without a restart;
-  - stopping Argus pages once (the `Argus` endpoint), not per item.
+  - stopping Argus pages once (the `Argus` endpoint), not per item. *(Superseded by
+    gatus-replacement.md, Watching the watchers: UptimeRobot and vmalert report a stopped Argus.)*
 - **Nothing outward-facing without a separate go-ahead:** no push to either repo, no GitHub repo, no
   secrets and no deletions.
 
