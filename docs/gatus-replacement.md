@@ -1,13 +1,13 @@
 <!--
 Design for replacing Gatus with Argus. Paths without a repository prefix refer to the homelab GitOps
 repository (zekihan/homelab). Inventory taken on 2026-11-30 from homelab main 05ce44d32 and the live
-Gatus (v5.38.0 fork) in cluster-1. design.md stays the source of truth for everything it already
-decides; this document extends it and names what it supersedes.
+Gatus (v5.38.0 fork) in cluster-1. design.md stays the source of truth for everything it decides
+and this document doesn't supersede; its review log names each supersession.
 -->
 # Argus replaces Gatus
 
-Status: proposal, revised after review round 1. Owner decisions and review rounds are in the
-review log.
+Status: accepted (owner decisions of 2026-12-01), revised after review round 1. Not yet
+implemented.
 
 ## Context
 
@@ -50,12 +50,14 @@ What Gatus costs today:
 - **Coverage drifts silently.** 12 of the 70 hostnames routed by Gateway API HTTPRoutes have no
   HTTP probe, among them Forgejo's web UI `git.noqer.com` (only its SSH port is checked), and
   nothing notices a new route without a check.
+- **Slow pages.** Most checks run every 5 minutes and need 5 failures, so an application outage
+  pages after about 20 minutes.
 
 **Goal:** Argus becomes the in-cluster monitor end to end. It probes, decides, notifies and shows,
 it is itself watched from two independent places, and Gatus and its database are retired. Every
-rule in design.md still applies: strict and backward-compatible config, fixed reason codes,
-fail-closed checks, response and log hygiene, a single writer for state, and edge images on a
-released chart.
+rule in design.md still applies unless this document supersedes it: strict and backward-compatible
+config, fixed reason codes, fail-closed checks, response and log hygiene, a single writer for
+state, and edge images on a released chart.
 
 ## What Gatus does today, and where each part goes
 
@@ -80,11 +82,11 @@ released chart.
 | Connectivity | `1.1.1.1:53` checked every 60 s; evaluation pauses while offline | built-in `internet` gate; probes keep running |
 | Client defaults | public resolver 1.1.1.1 over TCP, cluster DNS opt-in, IPv4, 10 s timeout, `Cache-Control: no-cache`, `Connection: close` on mTLS, User-Agent `Gatus_cluster-1_… (Linux)` that GoAccess classifies as Uptime | Argus probe defaults; GoAccess learns the new agent |
 | **Notified:** channel | Telegram, one bot and chat, `Source Cluster: cluster-1` | Argus Telegram notifier, its own bot |
-| Policies | standard 5 failures / 3 successes; fast 2/1 (backups, CronJobs, PVC usage, t3-mesh); immediate 1/1 (upstreams); reminder every 24 h; resolved notifications | Argus duration-based policies (*Alerting*) |
-| Grouping, silences, maintenance | none | batching, maintenance windows, a Git mute list |
-| **Stored and measured** | PostgreSQL history (success, duration, status, certificate expiry); `/metrics` scraped into VictoriaMetrics (`gatus_results_*`, unused by any rule or dashboard) | 24 h in memory, long-term in VictoriaMetrics; no database |
+| Policies | standard 5 failures / 3 successes; fast 2/1 (backups, CronJobs, PVC usage, t3-mesh); immediate 1/1 (upstreams); reminder every 24 h; resolved notifications | retuned Argus policies (*Alerting*) |
+| Grouping, silences, maintenance | none | batching, quiet updates, maintenance windows, a Git mute list |
+| **Stored and measured** | PostgreSQL history (success, duration, status, certificate expiry); `/metrics` scraped into VictoriaMetrics (`gatus_results_*`, unused by any rule or dashboard) | 7 days in SQLite on a Longhorn volume, long-term in VictoriaMetrics |
 | **Shown** | dashboard on `status.noqer.com` behind mTLS; SDash widget and service tile; homelab-watch and cluster-health-audit read endpoint and suite statuses through a port-forward | Argus status page, `/v1/summary`, per-consumer tokens |
-| **Watched itself** | public `gatus.noqer.com/health` and the storage badge, polled by UptimeRobot monitor 804651271 (keyword `"message":"up"`, 5 min, email) | Argus `/watchdog` on its own listener, plus vmalert rules |
+| **Watched itself** | public `gatus.noqer.com/health` and the storage badge, polled by UptimeRobot monitor 804651271 (keyword `"message":"up"`, 5 min, email) | Argus `/watchdog` on its own listener, a self-test, vmalert rules |
 
 ## Decisions
 
@@ -93,33 +95,47 @@ released chart.
   VictoriaLogs, vmalert, Alertmanager on one container) is down. vmalert pages on everything
   computed from data stored on CT 116, metrics and logs; those checks can't run without CT 116
   anyway. Gatus's 14 LogsQL checks therefore move to vmalert, not to Argus.
-- **Argus sends Telegram itself, not through Alertmanager.** Alertmanager is a single instance next
-  to the data on CT 116; routing through it would make every in-cluster page depend on that
-  container. Argus and the vmalert/Alertmanager pipeline instead watch each other (*Watching the
-  watchers*).
-- **Notifications are at least once.** A page must never be lost to a restart, an Argo CD
-  re-apply or a Kubernetes API outage; a rare duplicate is acceptable. Delivery state is kept
-  apart from observed state (*Incidents and delivery*).
+- **Telegram only, sent by Argus itself through its own bot.** Not through Alertmanager, which is a
+  single instance next to the data on CT 116. Argus and the vmalert/Alertmanager pipeline watch
+  each other instead (*Watching the watchers*). A broken Telegram path is detected and reported,
+  but alerts wait for it; there is no second channel.
+- **Two milestones.** Milestone 1 makes Argus page for its own collections and retires Gatus's
+  paging relays. Milestone 2 adds the black-box probes and upstreams, moves the consumers and
+  retires Gatus (*Rollout*).
+- **Notifications are at least once.** A page must never be lost to a restart or a Kubernetes API
+  outage; a rare duplicate is acceptable. Delivery state is kept apart from observed state
+  (*Incidents and delivery*).
+- **State lives in SQLite on a Longhorn volume.** One store holds 7 days of check history, the
+  notification log, open incidents, the outbox of unsent messages and the pgBackRest ledger. It
+  supersedes design.md's ConfigMap state and its Argo CD ignore rule.
+  - It uses `modernc.org/sqlite`, a pure-Go SQLite, so the build keeps `CGO_ENABLED=0` and the
+    scratch image. This is an exception to the stdlib-only convention.
+  - The volume is not backed up. Losing it costs history and the notification log. The ledger is
+    rebuilt from the pgBackRest Jobs Kubernetes still retains, and a repository whose last
+    successful Job was already deleted reads red until its next backup, at most about a day.
+  - The pod can't start until the volume attaches: for a few minutes after a node loss, and not at
+    all during a Longhorn outage. The two watchers (UptimeRobot and vmalert) report Argus down in
+    those cases, and vmalert's own Longhorn rules still page.
+- **One Deployment, on nightly edge images.** The common owned-app release pattern stays. A
+  built-in self-test guards against a build that runs but never fails anything, and a weekly test
+  message proves delivery (*Watching the watchers*).
 - **Typed probes, no condition language.** Each probe kind has fixed result dimensions, and its
   expectations are typed fields validated at load. A probe can't express "any connection failure
   is fine".
 - **Dependencies suppress notifications, never evaluation.** Every check runs on its own schedule
   and keeps its history. A failing gate suppresses its dependents' notifications, and its own page
   counts what it suppressed.
-- **No database.** Recent history (24 h per item) lives in memory. Long-term history is
-  VictoriaMetrics, which already keeps 60 days. Only incident and delivery state persists, in a
-  ConfigMap Argus creates and Argo CD never manages.
-- **One Deployment.** A second Deployment of the same image for black-box probes (no RBAC, no SSH
-  key) was considered and rejected: notifications, gates and the status page would need federation
-  between the two. Instead, each new credential is scoped down:
-  - the probe client identity is restricted to the exact methods and paths Argus probes on each
-    host, as Home Assistant's rule for `gatus-cluster-1` already is;
+- **Least privilege for the new credentials.** A second Deployment for black-box probes was
+  rejected: notifications, gates and the status page would need federation. Instead:
+  - the Argus client identity is restricted to the exact methods and paths it probes on each host;
   - the OAuth client gets only `authelia.bearer.authz`, and sends tokens only to four exact URLs;
   - the GitHub token reads only public metadata;
   - CT 116 is reached only through a read-only proxy, never through Alertmanager's or
     VictoriaMetrics' write APIs.
 
   Argus already has public TCP 443 egress for DoH, so the egress gain is ports, not reach.
+- **Timings are retuned in the migration**, not kept at Gatus parity: user-facing outages page in
+  3–5 minutes instead of 20 (*Policies*).
 
 ## Probes
 
@@ -129,13 +145,13 @@ released chart.
 |---|---|
 | `name` | unique in its group; the item is `<group>/<name>`, routed at `/v1/probes/<group>/<name>`; each group is a collection with the usual aggregate |
 | `kind` | `http`, `tcp`, `tls`, `dns`, `ssh` or `domain` |
-| `intervalSeconds`, `timeoutSeconds` | default 300 and 10 |
+| `intervalSeconds`, `timeoutSeconds` | default 60 and 10 |
 | `resolver` | `public` (default: the configured public servers over TCP, 1.1.1.1 and 1.0.0.1), `cluster` or `system` |
 | `ipFamily` | `4` (default) or `6` |
 | `connectTo` | an IP to dial instead of resolving; SNI and `Host` stay the URL's host |
 | `gate` | makes this item a gate with that id |
 | `dependsOn` | gate ids (*Dependencies*) |
-| `alert` | a policy name (*Alerting*) |
+| `alert` | a policy name (*Policies*) |
 
 Groups carry `defaults` that items override; lists replace, they don't merge. Unknown fields are
 rejected.
@@ -145,12 +161,16 @@ current path; this replaces the `Connection: close` header Gatus needed for mTLS
 deterministic per-item offset within their interval, so a restart or a nightly edge rollout
 doesn't fire all of them at once; at most `maxConcurrentProbes` (default 4) run at a time.
 
-**Porting is generated, not hand-written.** A script in the homelab repo reads the *rendered*
-Gatus configuration and emits the Argus probe groups plus a mapping file (Gatus key → Argus item).
-Each Gatus condition becomes the matching expectation: status codes, body assertions, latency and
-certificate thresholds only where Gatus has them (Epic Games, for example, has no latency limit),
-and `redirects: none` exactly where Gatus sets `ignore-redirect`. A deliberate change is recorded in
-the mapping file with its reason, and the parity stage checks the mapping is complete.
+**Porting is generated, not hand-written.** A one-off script in the homelab repo reads the
+*rendered* Gatus configuration and emits the Argus probe groups plus a mapping file (Gatus key →
+Argus item). The groups are then maintained by hand.
+- Each Gatus condition becomes the matching expectation: status codes, body assertions, and
+  latency and certificate thresholds only where Gatus has them (Epic Games, for example, has no
+  latency limit).
+- `redirects: none` is set exactly where Gatus sets `ignore-redirect`.
+- Intervals and policies come from the retuned table, not from Gatus.
+- A deliberate change to an expectation is recorded in the mapping file with its reason, and the
+  parity stage checks the mapping is complete.
 
 ### Kinds
 
@@ -282,18 +302,25 @@ The token carries Argus's collector grants, which is why it is bound this tightl
 - The fine-grained public-metadata token moves from the `gatus` SOPS document to Argus's. It
   expires 2027-11-11; rotate by 2027-10-28.
 
-### Routes (collection, new)
+### Route coverage (homelab CI test)
 
-`routes` lists the hostnames of every Gateway API HTTPRoute: get/list on
-`httproutes.gateway.networking.k8s.io`, which holds no secrets. Dimension `coverage` fails for a
-hostname that is neither the URL host of an `http` or `tls` probe (or of the DoH check) nor in
-`routes.exempt` with a reason. It ships with `alert: quiet`. Today it would name 11 hostnames
-(`dns.noqer.com` is covered by DoH):
+Coverage is checked when a change is proposed, not at runtime: a new test in `tests/gitops`
+renders every chart and fails when an HTTPRoute hostname is neither the URL host of an `http` or
+`tls` probe (or of the DoH check) nor listed in `platform/argus/probe-coverage-exemptions.yaml`
+with a reason. Argus needs no HTTPRoute RBAC for it. Of today's 11 uncovered hostnames:
 
-- `git.noqer.com`, `victorialogs.noqer.com`, `youaud.noqer.com`, `whoami.noqer.com` and
-  `whoami-open.noqer.com`, which need a probe or an exemption;
-- `auth-admin-cluster-1`, `auth-user-cluster-1`, `gatehouse-ready-cluster-1`, `sops-cluster-1`,
-  `victorialogs-upload` and `victoriametrics-upload`, which are reviewed one by one.
+| Hostname | Disposition |
+|---|---|
+| `git.noqer.com` | probe: Forgejo web UI (only its SSH port was checked) |
+| `youaud.noqer.com` | probe: apex alias of `youaud-cluster-1` |
+| `sops-cluster-1.noqer.com` | probe: public SOPS API route |
+| `gatehouse-ready-cluster-1.noqer.com` | probe: Gatehouse readiness host |
+| `whoami.noqer.com`, `whoami-open.noqer.com` | exempt: test aliases; the `whoami-*-cluster-1` hosts are probed |
+| `auth-admin-cluster-1`, `auth-user-cluster-1` | exempt: Gatehouse authentication hosts, covered by the sign-in probe |
+| `victorialogs.noqer.com` | exempt: mTLS UI; VictoriaLogs health is probed on the LAN |
+| `victorialogs-upload`, `victoriametrics-upload` | exempt: POST-only OCI upload routes; vmagent remote-write alerts cover them |
+
+`dns.noqer.com` is covered by the DoH check.
 
 ### Built-in gates
 
@@ -339,11 +366,12 @@ hostname that is neither the URL host of an `http` or `tls` probe (or of the DoH
 ### Alert unit
 
 Each collection declares an `alertUnit`:
-- **`collection`** (all existing Argus collections, matching what Gatus pages today, and `routes`):
-  one incident
+- **`collection`** (all existing Argus collections, matching what Gatus pages today): one incident
   per collection, failing while the aggregate is unhealthy, whichever items fail. A pgBackRest
   repository recovering just as another fails keeps one incident going, as Gatus's aggregate did.
-  The message names the failing items and dimensions.
+  The message names the failing items and dimensions. An item that starts failing while the
+  incident is open sends a quiet update; the resolved message comes when the whole collection is
+  healthy.
 - **`item`** (probe groups and `upstreams`): one incident per item.
 
 A singleton collection (DoH, Longhorn system backup, PKI) is one item, and all its dimensions count.
@@ -366,36 +394,22 @@ Notifications follow from those three:
 | Event | Sent when |
 |---|---|
 | Firing | the incident fires while not suppressed, or is still firing when its suppression ends |
+| Update (quiet) | a delivered collection incident gains a failing item |
 | Escalation | a delivered incident gains a failing dimension with a louder `notify` (a quiet `stale` repository becomes `archived`) |
 | Reminder | `reminderSeconds` after the last delivery, while firing and not suppressed |
 | Resolved | a *delivered* incident closes. This is sent even while suppressed, so a page that went out always gets its resolution. An incident that was never delivered closes silently. |
 
-**Outbox.** Every notification is an outbox entry with an id.
-- The entry is persisted before sending when the Kubernetes API is available.
-- When the write fails, which is exactly when the `apiserver` incident must page, the notifier
-  sends from memory anyway and reports `alert_state: unpersisted`.
-- An entry is removed once Telegram acknowledges it.
-- A crash between the send and the persisted acknowledgement re-sends after restart. Messages
-  carry the incident's start time, so a duplicate is recognisable.
-- The outbox is bounded (200 entries, 64 KiB). On overflow, pending reminders collapse first, then
-  firing and resolved entries collapse into one counted summary line; nothing is dropped silently.
-
-**Persistence.** Incidents and the outbox live in the ConfigMap `argus-alerts`, under the key
-`alerts.json`.
-- Argus creates it itself, so it is never in the chart's manifests, and Argo CD neither tracks,
-  re-applies nor prunes it. design.md's compare-then-apply race can roll back a ledger that
-  re-observation rebuilds, but it could not rebuild a Telegram acknowledgement.
-- RBAC: `create` on ConfigMaps in the `argus` namespace (create can't be restricted by name), and
-  `get`/`update` on that one name.
-- Writes: `{version, incidents, outbox}`, conditional PUT, read-back on conflict, strict load. The
-  in-memory state stays authoritative while the process runs; the document matters across
-  restarts.
-- Only open incidents are stored, at roughly 120 bytes each. A cluster-wide outage of all ~850
-  items is about 100 KiB, so the cap is 200 KiB, like the ledger's. A document over the cap isn't
-  written, and `/v1/checks` reports `alert_state: oversized`.
-- The writer writes only on transitions and deliveries, at most once per evaluation tick.
-- Load and write health are tracked separately for the ledger and for alert state, so success on
-  one never clears a failure on the other.
+**Outbox.** Every notification is an outbox row in the SQLite store.
+- An incident transition and its outbox row are written in one transaction, before sending.
+- A row is marked acknowledged once Telegram accepts it.
+- A crash between the send and the acknowledgement re-sends after restart. Messages carry the
+  incident's start time, so a duplicate is recognisable.
+- If the store can't write (disk full, I/O error), the notifier still sends from memory and
+  reports `store: unpersisted`. The store is local, so a Kubernetes API outage never blocks the
+  `apiserver` page.
+- The outbox is bounded (200 unacknowledged rows). On overflow, pending reminders and updates
+  collapse first, then firing and resolved rows collapse into one counted summary line; nothing is
+  dropped silently.
 
 **Restart.**
 - Windows resume from their stored start only if the process was down for less than two
@@ -411,17 +425,6 @@ then on they follow the normal rules.
 
 ### Policies
 
-```json
-"policies": {
-  "standard": {"afterSeconds": 1200, "resolveAfterSeconds": 600, "reminderSeconds": 86400, "notify": "page"},
-  "backups":  {"afterSeconds": 1800, "resolveAfterSeconds": 0, "reminderSeconds": 86400, "notify": "page",
-               "dimensions": {"robustness": {"afterSeconds": 300}}},
-  "upstream": {"afterSeconds": 0, "minFailures": 1, "resolveAfterSeconds": 0, "reminderSeconds": 86400, "notify": "page",
-               "dimensions": {"stale": {"notify": "quiet", "reminderSeconds": 604800}}}
-}
-```
-
-- The chart ships every policy named in the parity table below; these three show the shape.
 - An incident fires once its subject has failed every sample for `afterSeconds` and at least
   `minFailures` samples (default 2). A single blip never pages unless `minFailures` is 1.
 - It resolves once it has passed every sample for `resolveAfterSeconds`.
@@ -429,31 +432,46 @@ then on they follow the normal rules.
   - `page`: a normal Telegram message;
   - `quiet`: a message sent with `disable_notification`;
   - `none`: the status page only.
+- `reminderSeconds` defaults to one day.
 - `dimensions` overrides `afterSeconds`, `notify` and `reminderSeconds` for named dimensions. The
   incident fires at the earliest window among its failing dimensions, notifies at the loudest
   level, and reminds at that dimension's interval.
-  - The upstream policy makes `stale` quiet with weekly reminders, while `archived`, `found` and
-    `renamed` page daily.
-  - The backups policy keeps Longhorn `robustness` (faulted, degraded) at 5 minutes, the delay
-    of the vmalert rules it replaces, while backup age keeps 30 minutes.
 - Durations replace Gatus's counts because they keep their meaning when an interval changes.
 
-**Timing parity.** Gatus pages at the Nth consecutive failure, (N−1) × interval after the first
-failing poll, and resolves (M−1) × interval after the first passing one. Each policy keeps those
-durations. Argus checks page up to one Gatus polling interval sooner than today, because the window
-starts at Argus's own first failing sample. The slow windows of the backup checks are kept on
-purpose: they absorb the known transient failures right after a VM move or rollout.
+**Retuned timings.** The migration retunes paging on purpose. User-facing paths page in 3–5
+minutes instead of about 20. The known flappy backup checks keep their absorbing 30 minutes, since
+they fail transiently after a VM move or rollout. Slow-moving certificate state pages after an
+hour, since expiry is days away.
 
-| Today (thresholds) | Gatus interval | Page after / resolve after | Argus policy |
-|---|---|---|---|
-| Ingress (5/3) | 1 min | 4 min / 2 min | `ingress` |
-| Most probes, plus certificates, PKI, External Secrets, nodes, Postgres, Argo CD and DoH (5/3) | 5 min | 20 min / 10 min | `standard` |
-| Hosts (5/3) | 10 min | 40 min / 20 min | `hosts` |
-| Domain (5/3) | 1 h | 4 h / 2 h | `domain` |
-| pgBackRest, Longhorn volumes and system backup, PBS (2/1) | 30 min | 30 min / first success | `backups` |
-| CronJobs (2/1) | 5 min | 5 min / first success | `cronjobs` |
-| PVC usage, t3-mesh (2/1) | 1 min | 1 min / first success | `quick` |
-| Upstreams (1/1) | 6 h | first failure / first success | `upstream` |
+| Policy | Applies to | Interval | Page after | Resolve after | Today |
+|---|---|---|---|---|---|
+| `ingress` | ingress gates | 1 min | 3 min | 2 min | 4 / 2 min |
+| `fast` | DNS, Kubernetes API, DoH | 1 min | 3 min | 2 min | 20 / 10 min |
+| `service` | apps, media, admin, infrastructure HTTP; TCP, TLS and SSH reachability | 1 min | 5 min | 3 min | 20 / 10 min |
+| `access` | access-control negative checks | 5 min | 10 min | 5 min | 20 / 10 min |
+| `hosts` | hosts (SSH probe) | 5 min | 15 min | 10 min | 40 / 20 min |
+| `cluster` | nodes, Postgres, External Secrets, Argo CD | collection | 10 min | 5 min | 20 / 10 min |
+| `certificates` | certificates, PKI | collection | 1 h | 10 min | 20 / 10 min |
+| `backups` | pgBackRest, Longhorn volumes and system backup, PBS | collection | 30 min | first success | 30 min / first success |
+| `backups`, `robustness` | Longhorn faulted or degraded volumes | collection | 5 min | first success | 30 min (vmalert 5 min) |
+| `cronjobs` | CronJobs | collection | 5 min | first success | 5 min / first success |
+| `quick` | PVC usage, t3-mesh relays | 1 min | 1 min | first success | 1 min / first success |
+| `domain` | RDAP | 1 h | 1 h | first success | 4 / 2 h |
+| `upstream` | upstream repositories | 6 h | first failure (`minFailures: 1`) | first success | first failure |
+| `upstream`, `stale` | stale repositories | 6 h | first failure, quiet | first success | none |
+
+"Collection" means the Argus collection's existing interval. Reminders are daily, except weekly
+for `stale`.
+
+```json
+"policies": {
+  "service":  {"afterSeconds": 300, "resolveAfterSeconds": 180, "notify": "page"},
+  "backups":  {"afterSeconds": 1800, "resolveAfterSeconds": 0, "notify": "page",
+               "dimensions": {"robustness": {"afterSeconds": 300}}},
+  "upstream": {"afterSeconds": 0, "minFailures": 1, "resolveAfterSeconds": 0, "notify": "page",
+               "dimensions": {"stale": {"notify": "quiet", "reminderSeconds": 604800}}}
+}
+```
 
 ### Notifications
 
@@ -482,7 +500,7 @@ purpose: they absorb the known transient failures right after a VM move or rollo
     outage, which also cuts Telegram.
 - **Hygiene.** Telegram puts the bot token in the request URL, so `*url.Error` text must never be
   logged; delivery errors map to fixed codes (`notify: timeout`, `notify: http_401`).
-- **Notifier health** comes from real delivery: the age of the oldest undelivered outbox entry and
+- **Notifier health** comes from real delivery: the age of the oldest unacknowledged outbox row and
   the last `sendMessage` outcome. Every 5 min the notifier also calls `getChat` for the configured
   chat. That checks the token and the bot's access to the chat without sending anything. (`getMe`
   would succeed even after the bot was removed from the chat.) The notifier reports `notifier` and
@@ -496,7 +514,8 @@ purpose: they absorb the known transient failures right after a VM move or rollo
 ```
 
 - Times are in UTC.
-- An optional `scope` lists groups and collections; the default is everything.
+- An optional `scope` lists groups and collections; the default, used for the Sunday window, is
+  everything.
 - Inside a window, nothing fires and no reminder is sent; resolutions of incidents delivered
   before the window still go out.
 - An incident that recovers before the window ends is never notified.
@@ -507,18 +526,49 @@ reason) covers planned work through Git, with the same rules as a maintenance wi
 entry is ignored with a log line rather than failing the load, so config stays backward
 compatible. An authenticated `POST /v1/silences` with its own admin token is a later option.
 
+## Store
+
+One SQLite database, `/data/argus.db`, on a 2 GiB Longhorn volume (`ReadWriteOnce`, no backup
+label, so Argus's Longhorn inventory doesn't expect a backup of it). It is opened in WAL mode and
+written only by the single Argus process; the Deployment's `Recreate` strategy and the
+`ReadWriteOnce` volume keep it that way.
+
+| Table | Holds | Kept |
+|---|---|---|
+| `samples` | per item: time, verdict, failing dimensions with reason codes, latency | 7 days, pruned hourly |
+| `incidents` | open and recently closed incidents with observed, suppression and delivery state | open ones; closed ones for 7 days |
+| `notifications` | every message sent or attempted: id, incident, kind, parts, outcome, time | 7 days |
+| `outbox` | unacknowledged messages | until acknowledged |
+| `ledger` | the pgBackRest evidence entries (design.md's `{version, entries}` content) | always |
+| `meta` | schema version, ledger import marker | always |
+
+- **Size.** About 3 million sample rows at today's intervals (roughly 170 one-minute items and 600
+  slower ones over 7 days), a few hundred MB with indexes.
+- **Migrations.** The schema is versioned, and every migration is forward-only and tested. A
+  database newer than the binary fails the store closed (`store: unknown_version`) rather than
+  being rewritten, as design.md's ledger rules already require.
+- **Ledger semantics are unchanged.** Evaluation and repository identity are as in design.md; only
+  the persistence moves. Success is still published only after it is persisted, and an
+  unpersisted ledger reports `state: unpersisted`.
+- **Ledger import.** On the first start with an empty `ledger` table, Argus reads the `argus-state`
+  ConfigMap, validates it with backrestwatch's rules (versions 1 and 2), writes it into SQLite and
+  records the import in `meta`.
+  - It then reports the imported entry count.
+  - After the count matches the ConfigMap, the ConfigMap is deleted in an approved step. The chart
+    stops rendering it, and design.md's `ignoreDifferences` rule and its RBAC go away.
+  - A rollback to a pre-store image would start from an empty ledger; that was accepted.
+- **Volume loss.** A fresh volume starts empty. History and the notification log are gone, and the
+  ledger is rebuilt by re-evaluation from retained Jobs (design.md's convergence rule). A
+  repository whose last successful Job was deleted reads red until its next backup.
+- **`argus once`** can't reach the pod's volume. `-state <file>` reads a copied database, read-only,
+  for checks that need the ledger.
+- **Health.** The store reports `store` (open, last write, migrations) in `/v1/checks`, and
+  `argus_store_*` metrics for size, rows and write errors.
+
 ## History, metrics and dashboards
 
-- **History.** A ring per item keeps the last 24 h, at most 1,440 samples: time, verdict, failing
-  dimensions and latency. That is about 12 MB for today's ~850 items:
-  - 113 probes and 119 upstream repositories;
-  - 125 certificates, 107 ExternalSecrets and 11 stores;
-  - 68 Argo CD applications;
-  - 54 PVCs and 45 Longhorn volumes;
-  - hosts, nodes, Postgres clusters, pgBackRest repositories, PBS groups and CronJobs.
-
-  It is lost on restart; VictoriaMetrics holds the long term. The pod's memory request grows
-  accordingly.
+- **History.** The status page and `/v1/history` read 7 days from `samples`. The history is lost
+  only with the volume; VictoriaMetrics holds the long term.
 - **Metrics,** on the existing internal listener:
   - `argus_item_healthy{collection,item}`;
   - `argus_item_samples_total{collection,item,healthy}`, a counter per completed sample, which
@@ -529,16 +579,17 @@ compatible. An authenticated `POST /v1/silences` with its own admin token is a l
   - `argus_certificate_not_after_timestamp_seconds{collection,item}`;
   - `argus_domain_expiry_timestamp_seconds{domain}`;
   - `argus_incident_state{collection,item,state}`;
-  - `argus_notifier_healthy`, `argus_notifier_oldest_undelivered_seconds`.
+  - `argus_notifier_healthy`, `argus_notifier_oldest_undelivered_seconds`;
+  - `argus_selftest_firing`.
 
   Item names are configured names or object names, already allowlisted.
-- **Incident log.** Every incident transition and every notification (sent, or would be sent in
-  shadow) is logged as one structured line with fixed fields: incident id, transition, item,
-  reason codes. Fluent Bit already ships pod logs to VictoriaLogs, which keeps 60 days, so the
-  shadow audit and later incident reviews are LogsQL queries that survive restarts.
+- **Incident log.** Besides the `notifications` table, every incident transition and every
+  notification (sent, or would be sent in shadow) is logged as one structured line with fixed
+  fields: incident id, transition, item, reason codes. Fluent Bit ships pod logs to VictoriaLogs,
+  so shadow audits and incident reviews also work as LogsQL queries.
 - **Grafana.** A dashboard `apps/grafana/files/dashboards/argus.json` shows availability per item
   over 7 and 30 days (`avg_over_time(argus_item_healthy[...])`), latency and certificate expiry.
-  It replaces Gatus's history charts and, unlike them, survives Argus restarts.
+  It is the long view beyond the store's 7 days.
 
 ## Status page, watchdog and API consumers
 
@@ -553,8 +604,9 @@ its own Service, so a misconfigured route can only ever reach what its Service e
 - **The status page** is server-rendered (`html/template`), without JavaScript, refreshing every
   60 s:
   - open incidents, suppressions and active maintenance first;
-  - then each group's items with verdict, failing dimensions with reasons, since when, a 24 h strip
-    from the ring, and last latency.
+  - then each group's items with verdict, failing dimensions with reasons, since when, a 7-day
+    strip and availability from the store, and last latency;
+  - the notification log of the last 7 days, linked to its incidents.
 
   Its content follows the same hygiene rules as the API. `status.noqer.com` moves from the
   `gatus` namespace to `argus` in `platform/gatehouse/values.cluster-1.yaml`.
@@ -562,33 +614,44 @@ its own Service, so a misconfigured route can only ever reach what its Service e
   - the scheduler ticked within 60 s;
   - every item has a completed sample within 3 of its intervals. After start, an item gets a
     grace of 3 intervals before its first sample, so a slow probe doesn't fail the watchdog;
-  - both state documents loaded and their last writes succeeded;
-  - the notifier is healthy: no outbox entry older than 5 min, and `getChat` succeeds.
+  - the store is open and its last write succeeded;
+  - the self-test incident is firing (*Watching the watchers*);
+  - the notifier is healthy: no outbox row older than 5 min, and `getChat` succeeds.
 
   Otherwise it returns `503 {"status":"down"}` with no detail, because the route is public. Every
   response carries `Cache-Control: no-store`. The owner adds an UptimeRobot keyword monitor on it
   (`"status":"up"`). Acceptance checks a warmed Cloudflare path going Down and recovering.
 - **Programs use the authenticated API.**
   - `/v1/checks` stays, and keeps its useful 503 bodies.
-  - `/v1/incidents` lists open incidents with their suppression and delivery state.
-  - `/v1/history/<collection>/<item>` returns one item's ring.
+  - `/v1/incidents` lists open and recent incidents with their suppression and delivery state.
+  - `/v1/history/<collection>/<item>` returns one item's samples (7 days).
   - `/v1/summary` returns one bounded document (about 150 KB) with one row per item, never per
     aggregate route. Each row has health, failing dimensions with reasons, since when, the last
-    latency, uptime and sample coverage over the ring (`observedSeconds`, so a fresh restart reads
-    as unknown rather than 100%), and the incident state. It always answers 200; health is in the
+    latency, uptime and sample coverage over 7 days (`observedSeconds`, so a fresh volume reads as
+    unknown rather than 100%), and the incident state. It always answers 200; health is in the
     body.
 - **Per-consumer tokens.** `accessControl.tokens` is a list of `{name, file}`. The request metrics
   gain a `consumer` label, and each token can be revoked alone. The existing single
   `existingSecret` stays valid as the token `default`.
-- **SDash.** `internal/gatusinfo` becomes an Argus adapter that reads `/v1/summary` in one request,
-  as it reads Gatus today. It uses its own token and trusts the selfsigned CA bundle, and it covers
-  every item, including the 114 checks the widget can't see today. The Gatus service tile
-  (`apps/sdash/values.yaml`, `healthUrl`) and SDash's egress policy move to Argus too.
-- **homelab-watch and cluster-health-audit** (zekihan/skills) port-forward `svc/argus` instead of
-  `svc/gatus`, read `/v1/summary` and `/v1/incidents` with the `operator` token, and treat an item
-  that is healthy now but has failures in its ring as a flap.
+- **SDash** (milestone 2). `internal/gatusinfo` becomes an Argus adapter that reads `/v1/summary` in
+  one request, as it reads Gatus today. It uses its own token and trusts the selfsigned CA bundle,
+  and it covers every item, including the 114 checks the widget can't see today. The Gatus
+  service tile (`apps/sdash/values.yaml`, `healthUrl`) and SDash's egress policy move to Argus too.
+- **homelab-watch and cluster-health-audit** (zekihan/skills, milestone 2) port-forward `svc/argus`
+  instead of `svc/gatus`, read `/v1/summary` and `/v1/incidents` with the `operator` token, and
+  treat an item that is healthy now but has failures in its history as a flap.
 
 ## Watching the watchers
+
+**Self-test (against a silently wrong edge build).** A built-in item, `argus/selftest`, probes a
+closed loopback TCP port and expects it to accept, so it always fails. Its policy is `notify: none`
+with a 2-minute window. `/watchdog` and `argus_selftest_firing` require its incident to be
+`firing`. A build whose evaluator, windows or incident engine stops failing anything therefore
+takes the watchdog down within minutes, and UptimeRobot and vmalert report it.
+
+**Weekly test message.** Every Monday at 06:00 UTC, Argus sends one quiet message with the open
+incident count and its version. It goes through the outbox like any notification, so a failure
+shows up in notifier health, and a missing message on a Monday is visible in the chat.
 
 **Read-only access to CT 116.** A vmauth listener on CT 116 (vmauth ships in vmutils, which the
 `installs` role already pins) forwards exactly these GET paths:
@@ -602,8 +665,9 @@ alone. Argus can't create silences, write series or ingest logs.
 
 | Failure | Detected by | Notified through |
 |---|---|---|
-| Argus pod gone or crash-looping | UptimeRobot on `/watchdog`; vmalert `absent(up{job="kubernetes-pods",namespace="argus",app="argus"})` and `up{…} == 0` for 5 min (labels checked against the rendered scrape config); `ContainerCrashLooping` | UptimeRobot email; Alertmanager Telegram |
-| Argus running, notifier broken (revoked token, bot removed, Telegram unreachable) | `/watchdog` fails; vmalert `ArgusNotifierFailing` on `argus_notifier_healthy == 0` or `argus_notifier_oldest_undelivered_seconds > 600` for 10 min | both |
+| Argus pod gone, crash-looping, or waiting for its volume | UptimeRobot on `/watchdog`; vmalert `absent(up{job="kubernetes-pods",namespace="argus",app="argus"})` and `up{…} == 0` for 5 min (labels checked against the rendered scrape config); `ContainerCrashLooping` | UptimeRobot email; Alertmanager Telegram |
+| Argus running but evaluating wrongly | the self-test isn't firing, so `/watchdog` fails; vmalert on `argus_selftest_firing == 0` for 10 min | both |
+| Argus running, notifier broken (revoked token, bot removed, Telegram unreachable) | `/watchdog` fails; vmalert `ArgusNotifierFailing` on `argus_notifier_healthy == 0` or `argus_notifier_oldest_undelivered_seconds > 600` for 10 min; the missing weekly message | both |
 | Argus running, scheduler or a single probe stuck | `/watchdog` fails on a missed tick or any item past 3 intervals | UptimeRobot |
 | A service on CT 116 down | Argus probe group `pipeline`, through vmauth: VictoriaMetrics, VictoriaLogs and both vmalert `/health`, Alertmanager `/-/healthy` | Argus Telegram |
 | Either vmalert not evaluating, or not reaching Alertmanager | A `pipeline` probe reads Alertmanager's alerts. New always-firing rules `Watchdog` (vmalert) and `WatchdogLogs` (vmalert-logs, a vlogs expression that always returns a row), routed to a null receiver, must both be `active` with `updatedAt` within 5 min. | Argus Telegram |
@@ -611,19 +675,25 @@ alone. Argus can't create silences, write series or ingest logs.
 | vmalert-logs gone or failing | its own scrape job on the CT 116 vmagent; `TargetDown` and `VmalertRuleEvaluationFailing` cover it by job; `WatchdogLogs` above | Alertmanager; Argus |
 | Cluster down, or the whole site offline | UptimeRobot; vmalert as well while CT 116 still runs | UptimeRobot email |
 
+The `pipeline` group and vmauth come with milestone 2; milestone 1 has the self-test, the weekly
+message, UptimeRobot and the vmalert rules on Argus.
+
 ## Configuration
 
-New top-level sections `probes` and `alerting`, plus `routes` and `upstreams` under `checks`. Every
+New top-level sections `store`, `probes` and `alerting`, plus `upstreams` under `checks`. Every
 field is optional with a safe default, and every new check ships disabled, so an edge image still
-accepts the latest released chart's config. Two release checks cover this:
+accepts the latest released chart's config. Without `store`, Argus keeps today's ConfigMap ledger
+and runs alerting from memory, which is what an edge image sees against the last released chart.
+Two release checks cover this:
 - **Edge against the released chart.** The existing `scripts/check_released_chart.sh` starts the
   edge binary against the unchanged latest released chart's config.
 - **Candidate chart with everything enabled.** The candidate chart is rendered with every new
-  feature on: config, group files, mounts, the new Services, the `argus-alerts` RBAC. Then
+  feature on: config, group files, the volume and its mount, the new Services. Then
   `-check-config` runs in the container against the rendered mounts.
 
 ```json
 {
+  "store": {"path": "/data/argus.db", "retentionDays": 7, "importLedgerFrom": {"namespace": "argus", "name": "argus-state"}},
   "probes": {
     "userAgent": "Argus_cluster-1_<random> (Linux)",
     "resolvers": {"public": ["1.1.1.1:53", "1.0.0.1:53"], "internet": ["1.1.1.1:53", "9.9.9.9:53"]},
@@ -648,7 +718,8 @@ accepts the latest released chart's config. Two release checks cover this:
     "source": "cluster-1",
     "statusURL": "https://status.noqer.com/",
     "telegram": {"botTokenFile": "/etc/argus/telegram/token", "chatIDFile": "/etc/argus/telegram/chat_id"},
-    "policies": {"standard": {"afterSeconds": 1200, "resolveAfterSeconds": 600, "reminderSeconds": 86400, "notify": "page"}},
+    "weeklyTest": {"weekday": "mon", "time": "06:00"},
+    "policies": {"service": {"afterSeconds": 300, "resolveAfterSeconds": 180, "notify": "page"}},
     "maintenance": [{"name": "sunday-outage", "weekdays": ["sun"], "start": "03:25", "minutes": 25}]
   }
 }
@@ -657,7 +728,7 @@ accepts the latest released chart's config. Two release checks cover this:
 A group file (one per group, strict JSON):
 
 ```json
-{"name": "access", "defaults": {"alert": "standard", "dependsOn": ["frp"]},
+{"name": "access", "defaults": {"alert": "access", "intervalSeconds": 300, "dependsOn": ["frp"]},
  "items": [
   {"name": "mtls-allowed-identity", "kind": "http", "url": "https://whoami-mtls-cluster-1.noqer.com/",
    "identity": "allowed", "expect": {"status": [200], "certMinDays": 14, "maxLatencyMs": 5000}},
@@ -674,8 +745,8 @@ A group file (one per group, strict JSON):
 - **`alerting.mode`** is `off` (default), `shadow` or `on`. In `shadow`, Argus runs the real
   policies, incidents and outbox and logs every message it would send, but sends nothing. Shadow
   uses the same policies as `on`, so promotion changes delivery only.
-- **`groupFiles`** keep the property of today's layout: one file per group, generated into
-  `platform/argus/probes/` and rendered to JSON in a ConfigMap by the homelab wrapper chart, so
+- **`groupFiles`** keep the property of today's layout: one file per group under
+  `platform/argus/probes/`, rendered to JSON in a ConfigMap by the homelab wrapper chart, so
   machine lists and catalogs can still expand into items. Each file is validated as strictly as
   the main config, and `-check-config` loads them all.
 
@@ -688,32 +759,33 @@ A group file (one per group, strict JSON):
   - the OAuth client ID and secret.
 - **A separate Telegram bot for Argus**, sending to the same chat. The sender is obvious, and one
   bot can be revoked without silencing the other. Creating the bot is an owner action, done before
-  cutover. Alertmanager keeps the existing bot, but its role reads that token from the `gatus`
-  SOPS document, so its credentials move to a document of their own before the `gatus` one is
-  deleted.
+  milestone 1's cutover. Alertmanager keeps the existing bot, but its role reads that token from
+  the `gatus` SOPS document, so its credentials move to a document of their own before the
+  `gatus` one is deleted.
 - **mTLS identities.**
   - A new automation identity `argus-cluster-1` is added where client identities are enforced:
-    `libs/mtls-policy` (Traefik), with `constraints` (methods and exact paths) on every route it
-    probes, and the Gatehouse host identity lists (`platform/gatehouse/values.cluster-1.yaml`,
-    today the `gatus-and-admin-devices` anchor), only on hosts Argus probes.
+    - in `libs/mtls-policy` (Traefik), with `constraints` (methods and exact paths) on every
+      route it probes;
+    - in the Gatehouse host identity lists (`platform/gatehouse/values.cluster-1.yaml`, today the
+      `gatus-and-admin-devices` anchor), only on hosts Argus probes.
+
+    A homelab test keeps the constraints in step with the probe group files.
   - `whoami-mtls` keeps an unconstrained rule, so the unlisted-path and unlisted-method checks
     still exercise route matching (404) rather than authorization (403).
   - The `canary-unauthorized` delivery is added to the `argus` namespace (`platform/mtls-pki`
     clients).
-  - Gatus's identity, its canary delivery and its list entries stay until Gatus is retired, so
-    rollback needs no identity change.
 - **OAuth.** A new Authelia client `argus` (client credentials, `authelia.bearer.authz`,
   `client_secret_basic`, audience the four machine-probe URLs). Its subject `oauth2:client:argus`
   is added to the access-control rule for those four paths (`apps/authelia/values.yaml`), next to
   `gatus-monitor`, which is removed at retirement.
 - **Internal trust.** The SOPS `/readyz` probe and other internal HTTPS targets use the
-  `postgres-ca` trust-manager bundle as `caFile`, mounted into Argus as it is into Gatus today. Argus doesn't set
-  `SSL_CERT_DIR` globally.
+  `postgres-ca` trust-manager bundle as `caFile`, mounted into Argus as it is into Gatus today.
+  Argus doesn't set `SSL_CERT_DIR` globally.
 - **Hygiene additions.** IP addresses, hostnames, HTTP status codes, DNS RCODEs, TLS alert names
   and RDAP status values from a fixed list become allowlisted parameters. Bodies, header values,
   OAuth, GitHub, RDAP and Telegram error bodies, and GraphQL error messages never appear in
-  responses, logs, the status page or Telegram. Tests feed credential-shaped strings through each
-  of these paths, as design.md requires for the existing ones.
+  responses, logs, the store, the status page or Telegram. Tests feed credential-shaped strings
+  through each of these paths, as design.md requires for the existing ones.
 - **Egress** gains what Gatus has today, minus Gatus's own database:
   - public TCP 80, 22, 31500 and 31501 (443 exists), and TCP/UDP 53 to the configured resolvers;
   - the LAN VIP (192.168.2.81, `fd12:3456:789a:1::81`) on 80 and 443, plus the Traefik and
@@ -727,10 +799,10 @@ A group file (one per group, strict JSON):
 - **Ingress.** `argus-ui` admits Traefik and Gatehouse, `argus-public` admits Traefik and
   Gatehouse for the public host, the API admits SDash, and metrics admit vmagent.
 - **Policies elsewhere.** Every NetworkPolicy that admits the `gatus` namespace also admits `argus`
-  until retirement: external-secrets-sops, redis, t3-mesh, flaresolverr, syncthing, jellyfin,
-  stirling-pdf, whoami, dmarc and gatehouse values.
-- **RBAC adds** get/list on `httproutes.gateway.networking.k8s.io` (only when `routes` is enabled)
-  and the `argus-alerts` rules above.
+  from milestone 2's wiring until Gatus is retired: external-secrets-sops, redis, t3-mesh,
+  flaresolverr, syncthing, jellyfin, stirling-pdf, whoami, dmarc and gatehouse values.
+- **RBAC.** No new cluster RBAC. After the ledger import, `get`/`update` on
+  `configmaps/argus-state` is removed.
 
 ## Not in Argus
 
@@ -743,7 +815,8 @@ A group file (one per group, strict JSON):
 - its own scrape job on the CT 116 vmagent.
 
 One vmalert has one datasource, so VictoriaLogs needs its own instance. Rules live in
-`ansible/roles/vmalert/files/rules-logs/`, with group interval 1 min.
+`ansible/roles/vmalert/files/rules-logs/`, with group interval 1 min. The move is independent of
+both milestones and can land any time.
 
 Each rule keeps its Gatus LogsQL query with the query's own `_time` window. vmalert keeps an
 explicit time filter instead of applying the group interval, so the per-WAL and 24-hour logic
@@ -773,21 +846,21 @@ stays in the query. Gatus's five-failure threshold becomes an explicit `for`:
 
 Once Argus pages natively, vmalert drops a rule only when Argus covers the same failure, scope and
 inventory with no longer delay, shown by a red fixture:
-- **Drop at cutover:** `CertificateExpiringSoon` and `CertificateExpired`, `PgBackRestBackupStale`,
+- **Dropped:** `CertificateExpiringSoon` and `CertificateExpired`, `PgBackRestBackupStale`,
   `PveBackupStale`, `ArgoAppOutOfSync` and `ArgoAppUnhealthy`, `LonghornVolumeDegraded` and
   `LonghornVolumeFaulted`.
   - The Longhorn volume rules are covered by `robustness` at 5 minutes.
   - For Argo CD, Argus's 15-minute and 7-day windows are the intended behaviour (design.md
     round 2.10), so a manual app OutOfSync for between 6 hours and 7 days stops paging on purpose.
-- **Keep until Argus covers them:**
-  - `LonghornBackupFailed` sees each backup object in `Error`, while Argus sees only the volume's
-    last successful backup, so a failed backup after a recent success stays green. It is dropped
-    once a `last_backup` dimension reads `backups.longhorn.io`.
-  - `PvcFillingUp` reads kubelet stats for every StorageClass, while Argus selects `longhorn`. It
-    is dropped once Argus's `storageClasses` covers the same claims.
+  - `CertificateExpiringSoon` fires an hour after the condition holds, matching the `certificates`
+    policy.
+- **Kept in vmalert permanently**, because they watch signals Argus doesn't:
+  - `LonghornBackupFailed`: each backup object in `Error`. Argus checks the last successful
+    backup's age.
+  - `PvcFillingUp`: kubelet stats for every StorageClass. Argus watches `longhorn` claims.
 
-vmalert keeps trend and resource rules: fill rates, host disk, temperature, throttling, crash
-loops, OOMs, evictions, CronJob retries, UPS, and the platform and Gatehouse groups.
+vmalert also keeps its trend and resource rules: fill rates, host disk, temperature, throttling,
+crash loops, OOMs, evictions, CronJob retries, UPS, and the platform and Gatehouse groups.
 
 ### Workloads
 
@@ -797,18 +870,20 @@ OOMs, evictions and CronJob retries from kube-state-metrics.
 ## Repo changes (zekihan/argus)
 
 ```
+internal/store            SQLite (modernc.org/sqlite): samples, incidents, notifications, outbox, ledger, meta; migrations; retention; ledger import
+internal/state            ConfigMap ledger backend, kept for configs without store and for the import
 internal/probe            kinds http, tcp, tls, dns, ssh, domain; identities, OAuth2 token cache, resolvers, scheduler offsets
-internal/checks/probes    probe groups as collections; built-in internet gate; groupFiles loading
+internal/checks/probes    probe groups as collections; built-in internet gate; self-test; groupFiles loading
 internal/checks/upstreams GitHub GraphQL batch, Forgejo REST, catalog file, staleness
-internal/checks/routes    HTTPRoute hostname coverage
-internal/alert            alert units, dependency graph, incidents, policies, maintenance, mute, outbox, persistence (argus-alerts)
-internal/notify/telegram  batching, splitting, retries, collapse, getChat health
-internal/history          per-item ring
-internal/ui               ui and public listeners: status page, item page, /watchdog
+internal/alert            alert units, dependency graph, incidents, policies, maintenance, mute, outbox
+internal/notify/telegram  batching, splitting, retries, collapse, getChat health, weekly test message
+internal/ui               ui and public listeners: status page, item page, notification log, /watchdog
 internal/server           /v1/summary, /v1/incidents, /v1/history, per-consumer tokens
 internal/dnsmsg           DNS message codec shared by doh and probe/dns, with AAAA and TCP fallback
-charts/argus              argus-ui and argus-public Services; argus-alerts RBAC; mounts for identities, OAuth, Telegram, GitHub, CA bundle; probe ConfigMap; HTTPRoute RBAC; egress values
+charts/argus              PVC and /data mount; argus-ui and argus-public Services; mounts for identities, OAuth, Telegram, GitHub, CA bundle; probe ConfigMap; egress values; argus-state removed after import
 ```
+
+`AGENTS.md` records the `modernc.org/sqlite` exception to the stdlib-only convention.
 
 Tests:
 - one fixture server per probe kind, covering every reason code;
@@ -817,17 +892,21 @@ Tests:
 - SSH: no authentication request is ever sent, and `[host]:port` pins select the right key;
 - HTTP redirects with and without credentials, and DNS exact and allowed sets, AAAA, truncation;
 - the incident engine with a fake clock:
-  - windows and `minFailures` counted on samples, collection units with rotating item failures;
+  - windows and `minFailures` counted on samples, collection units with rotating item failures,
+    quiet updates for new items;
   - gates flapping mid-window, and a stale failure at gate recovery;
   - maintenance boundaries, and a restart inside maintenance;
   - restarts after short and long gaps, and resolve windows across a restart;
   - escalation, removed items, promotion from shadow;
-- the outbox:
+- the self-test: a deliberately broken evaluator (always healthy) fails `/watchdog`;
+- the store:
   - a crash before the send, after the send and before the acknowledgement;
-  - a Kubernetes API outage during an `apiserver` incident;
-  - overflow, a split message with partial acknowledgement, a `429` with `retry_after`, and a
-    valid bot with a rejected chat;
-- `argus-alerts` through the fake API server, with the ledger's cases;
+  - a store write failure during an `apiserver` incident still sends;
+  - outbox overflow, a split message with partial acknowledgement, a `429` with `retry_after`, and
+    a valid bot with a rejected chat;
+  - migrations up from every released schema, an unknown newer schema, retention pruning;
+  - the ledger import from a real exported backrestwatch ledger, as design.md requires: every
+    entry survives with no new `NotBefore` barrier; and rebuilding from Jobs after volume loss;
 - upstream fixtures:
   - archived, missing and renamed repositories;
   - stale by commit and by release;
@@ -839,29 +918,53 @@ Tests:
 
 ## Rollout (separate pushes; each step waits for its change to reconcile before the next)
 
-1. **Engine release.** Incidents, the outbox, dependencies, maintenance, history, the summary and
-   incident APIs, the `ui` and `public` listeners, `/watchdog` and per-consumer tokens. Homelab
-   sets `mode: shadow` with the real policies for the existing collections.
-2. **Probe release.** The probe kinds and the `upstreams` and `routes` collections, all disabled by
-   default.
-3. **Homelab wiring, still in shadow with real policies:**
-   - generate the probe groups and the mapping file from the rendered Gatus config;
-   - add the Argus identities, OAuth subject, CA mount and network grants *alongside* Gatus's;
-   - set up the vmauth read proxy on CT 116;
-   - add the Grafana dashboard.
-4. **Telegram (owner).** Create the Argus bot, add it to the chat, and store its token and chat ID
+There is no overlap period: once Argus has proven a real page and its resolution, Gatus stops
+paging for that scope in the next push. Milestone 1 is still easy to roll back, because Gatus keeps
+running for the probes; after milestone 2's retirement begins, rollback means redeploying Gatus
+from Git history.
+
+### Milestone 1: Argus pages for its own collections
+
+1. **Engine release.** The store with the ledger import; incidents, the outbox, dependencies,
+   maintenance and mutes; the notifier with the self-test and the weekly message; the status page,
+   `/v1/summary`, `/v1/incidents` and `/v1/history`; the `ui` and `public` listeners and
+   `/watchdog`; per-consumer tokens.
+2. **Homelab deploy in shadow.** Add the Longhorn volume and set `mode: shadow` with the retuned
+   policies for the existing collections. Verify the ledger import (entry counts match), then
+   delete `argus-state` in an approved step and drop its chart object, `ignoreDifferences` rule and
+   RBAC.
+3. **Telegram (owner).** Create the Argus bot, add it to the chat, and store its token and chat ID
    in `selfhosted/argus/cluster-1`. The `notifier_chat` check must be green.
-5. **Watchers before any cutover.**
-   - Publish `argus.noqer.com/watchdog`; the owner adds a second UptimeRobot monitor for Argus and
-     keeps the Gatus one until retirement.
-   - Install the vmalert rules: Argus absent and down, `ArgusNotifierFailing`, `Watchdog` and its
-     null receiver; then vmalert-logs with its scrape job and `WatchdogLogs`.
+4. **Watchers.**
+   - Publish `argus.noqer.com/watchdog`; the owner adds an UptimeRobot monitor for Argus.
+   - Install the vmalert rules: Argus absent and down, `ArgusNotifierFailing`, the self-test rule.
    - Prove each path in bounded windows:
      - Scale Argus to zero: UptimeRobot and vmalert both fire, then resolve.
      - Point Argus at an invalid chat ID for 10 minutes: `/watchdog` and `ArgusNotifierFailing`
        both fire.
-     - Stop vmalert-logs: the `pipeline` probe fires.
-6. **Parity, at least 7 days in shadow.**
+5. **Shadow, 1 day.** Compare Argus's would-send log with the pages Gatus sends for the same
+   collections. Make deliberate failures: cordon a node briefly, suspend a CronJob. Weekly
+   thresholds (PBS weekly groups at 698,400 s) and the Sunday window are proven by fixtures, not
+   observation.
+6. **Cutover.** Set `mode: on`. The promotion message lists incidents already firing. Fail one
+   collection deliberately and receive both its firing and its resolved message. In the next
+   push, remove Gatus's paging relays: the aggregates and the `argus` gate. Its silent per-item
+   relays stay, so SDash and homelab-watch keep seeing those items.
+   - Rollback is reverting that Gatus push, then setting Argus to `mode: shadow`.
+
+### Milestone 2: probes and Gatus retirement
+
+7. **Probe release.** The probe kinds, the `upstreams` collection and the `pipeline` group, all
+   disabled by default.
+8. **Homelab wiring, in shadow with the retuned policies.**
+   - Generate the probe groups and the mapping file from the rendered Gatus config.
+   - Add the route-coverage test with its 4 new probes and 7 exemptions.
+   - Add the Argus identity with exact-path constraints, the OAuth subject, the CA mount and the
+     network grants, alongside Gatus's.
+   - Set up the vmauth read proxy on CT 116, the `Watchdog` and `WatchdogLogs` rules with their
+     null receiver, and the Grafana dashboard.
+   - Move the log checks to vmalert-logs, if that hasn't already happened.
+9. **Shadow, 1 day.**
    - **Execution counts.** Compare execution counters, not gauges: `gatus_results_total` and
      `gatus_suite_results_total` against `argus_item_samples_total`, in 5-minute buckets per
      mapped pair. Report every unmapped, unsampled or one-sided pair; the mapping must be
@@ -869,40 +972,30 @@ Tests:
    - **Suites.** A Gatus suite fails when a gate step or its subject fails. Compare that with the
      Argus gates and subject, and compare subject results on their own only for windows where all
      gates passed.
-   - **Aggregates.** Gatus aggregates map to Argus collection incidents one to one; per-item
-     Gatus checks map to items.
-   - **Notifications.** The week's shadow notifications, read from the incident log in
-     VictoriaLogs, are compared on a timeline with the Telegram pages Gatus sent: the same
-     incidents, page and resolve times within the policy, no earlier page missing, fewer
-     duplicates.
+   - **Incidents.** Verdicts must agree. Page times differ on purpose, so incidents are compared
+     by occurrence, not timing.
    - **Deliberate failures.** At least one per probe kind, in bounded windows: scale whoami to
-     zero, point a test DNS record at a wrong address, present an unknown SSH host key.
-   - **Long thresholds.** Those a week can't cross, such as the weekly PBS groups at 698,400 s,
-     are proven by fixtures.
-   - **Log rules.** In parallel: vmalert-logs rules with their fixtures; each Gatus LogsQL check is
-     removed once its rule is live.
-7. **Cutover.** Set Argus to `mode: on`. The promotion message lists incidents already firing.
-   Then fail one ordinary migrated probe deliberately (a `standard` or `ingress` one) and receive
-   both its firing and its resolved message. Only then, in the next push, set every Gatus alert to
-   `[]`. A short window of duplicate pages is preferred to a gap.
-8. **Rollback week (at least 7 days).** Gatus keeps running with its identities, OAuth subject,
-   network grants and UptimeRobot monitor.
-   - Rollback is: revert the Gatus silencing commit and confirm Gatus pages again, then set Argus
-     to `mode: shadow`. Paging is never off in between.
-9. **Consumers.**
-   - SDash adapter release, its values, service tile and egress;
-   - the two skills;
-   - GoAccess's agent list (`apps/goaccess/values.yaml`, `tests/browsers.expected`);
-   - `status.noqer.com` moved to the Argus UI in the Gatehouse values.
-10. **vmalert duplicates.** Remove the covered rules listed above, each with its fixture.
-11. **Retire Gatus**, following `docs/application-retirement.md`, one approved step at a time:
+     zero, point a test DNS record at a wrong address, present an unknown SSH host key, stop
+     vmalert-logs.
+10. **Cutover.** Set probes and upstreams to paging. Fail one `service` probe deliberately and
+    receive both its firing and its resolved message. In the next push, set every Gatus alert to
+    `[]` and start retirement at once.
+11. **Consumers.**
+    - SDash adapter release, its values, service tile and egress;
+    - the two skills;
+    - GoAccess's agent list (`apps/goaccess/values.yaml`, `tests/browsers.expected`);
+    - `status.noqer.com` moved to the Argus UI in the Gatehouse values;
+    - the remaining silent Gatus relays removed with the SDash switch.
+12. **vmalert duplicates.** Remove the covered rules listed above, each with its fixture.
+13. **Retire Gatus**, following `docs/application-retirement.md`, one approved step at a time:
     1. Set `autoSync: false` for Gatus and confirm the Application has no automated sync policy.
     2. Remove the membership and confirm the ApplicationSet retained the Application, then delete
        it with `argocd app delete --cascade=false`. Generated Applications carry
        `resources-finalizer.argocd.argoproj.io`, so a plain delete would cascade.
     3. In separately approved steps, delete the live workload objects and, as its own destructive
-       step, the PostgresCluster. Database backups and the `noqer-postgres-gatus` bucket follow the
-       owner's retention decision.
+       step, the PostgresCluster together with its pgBackRest backups in the
+       `noqer-postgres-gatus` buckets. Nothing in them is needed: VictoriaMetrics keeps 60 days of
+       Gatus's metrics.
     4. Remove `gatus` from Argus's inventories in the same push as the *live* deletion, not when
        the Git change lands, because `Prune=false` keeps the objects running. That covers the
        pgBackRest and Postgres inventories and the three `gatus` certificates in
@@ -928,8 +1021,8 @@ Tests:
 2. **Log-derived checks:** they go to `vmalert-logs` on CT 116. A `logs` collection in Argus was
    rejected → *Not in Argus*.
 3. **vmalert duplicates:** dropped once Argus pages natively. A delayed backstop was rejected
-   because it doubles messages in long incidents → *One owner per signal*. Refined in round 1:
-   rules Argus doesn't fully cover stay until it does.
+   because it doubles messages in long incidents → *One owner per signal*. Refined in round 1 and
+   on 2026-12-01: rules Argus doesn't cover stay in vmalert.
 4. **Watchdog:** it is served on a new hostname, `argus.noqer.com/watchdog`, not under
    `gatus.noqer.com` → *Status page, watchdog and API consumers*.
 5. **Silences:** the Git `mute` list is enough for the first cut; `POST /v1/silences` stays a
@@ -940,12 +1033,12 @@ Tests:
 **Round 1 (GPT-6.2 Sol 4/10, GPT-6.2 Astra 5/10)**, all accepted. The two reviews were
 independent and overlapped on most points:
 1. Rollout couldn't page: `notify: none` everywhere, the bot created after the test page, and the
-   watchers installed after Gatus went silent → shadow uses real policies, the bot (step 4) and
-   the watchers (step 5) come before cutover, and cutover needs a received firing and resolved
-   message.
+   watchers installed after Gatus went silent → shadow uses real policies, the bot and the
+   watchers come before cutover, and cutover needs a received firing and resolved message.
 2. A restart or an Argo re-apply could lose a page, and ConfigMap writes during an API outage could
    block the `apiserver` page → incidents with separate delivery state, an at-least-once outbox,
-   send-before-persist when writes fail, and `argus-alerts` created by Argus outside Argo.
+   send-before-persist when writes fail, and alert state outside Argo. *(The ConfigMap store is
+   superseded by the SQLite store, owner decision 2026-12-01.)*
 3. Restart, gates and maintenance mixed up observed and delivered state; one passing sample
    resolved a stored incident; no escalation from quiet to page → three independent incident
    fields, a notification table, resolve windows across restart, escalation.
@@ -964,7 +1057,7 @@ independent and overlapped on most points:
 8. `getMe` stays green after the bot loses the chat; batches could exceed 4,096 characters; `429`
    delays were ignored → health from real sends and `getChat`, message splitting, `retry_after`.
 9. The watchdog checked collections, not items, had no startup rule, and shared a listener with
-   the unauthenticated UI → per-item freshness with a startup grace, state-load health, a separate
+   the unauthenticated UI → per-item freshness with a startup grace, store health, a separate
    `public` listener and Service, `no-store`.
 10. `handshake_failure` or `bad_certificate` alone doesn't prove a missing-certificate refusal →
     an observed CertificateRequest, a verified server, a refusal on handshake or first read, a
@@ -980,11 +1073,13 @@ independent and overlapped on most points:
 13. The log-rule migration had no per-rule semantics → a 14-row mapping keeping each query's window,
     explicit `for`, remote read and write, a zero-row check, fixtures.
 14. Parity compared gauges that hide repeats and missing series, compared suites against items
-    directly, and kept no week-long notification record → counters, suites as gates plus subject,
-    a completeness report, the incident log in VictoriaLogs, fixtures for weekly thresholds.
+    directly, and kept no notification record → counters, suites as gates plus subject, a
+    completeness report, the incident log and the store's notification log. *(The 7-day shadow
+    is superseded by a 1-day shadow, owner decision 2026-12-01.)*
 15. Retirement skipped the runbook (auto-sync, non-cascading delete), the three expected Gatus
     certificates, live-versus-Git inventory timing, the Technitium record, and a rollback order →
-    step 11 rewritten, rollback week defined.
+    retirement rewritten. *(The rollback week is superseded by no overlap, owner decision
+    2026-12-01.)*
 16. RDAP status values use spaces (`client hold`), not EPP spellings → RDAP values, `ldhName` check,
     normalised nameservers, a missing expiry fails.
 17. SSH pins: the generator only selects the hosts check's addresses, and the client must stop
@@ -993,3 +1088,36 @@ independent and overlapped on most points:
     tile and egress were missed → `/v1/summary` with coverage, and the tile and egress moved.
 19. The edge-compatibility check can't exercise a candidate chart's new files, mounts, Services and
     RBAC → a second check renders the candidate chart with everything enabled.
+
+**Owner decisions (2026-12-01, design interview):**
+1. **Milestones:** two. Milestone 1 makes Argus page for its own collections and removes Gatus's
+   paging relays; milestone 2 adds probes and retires Gatus → *Rollout*.
+2. **Release channel:** Argus stays on nightly edge images, guarded by a self-test and a weekly
+   test message → *Watching the watchers*.
+3. **Topology:** one Deployment → *Decisions*.
+4. **Channels:** Telegram only; no email fallback → *Decisions*.
+5. **Status page:** built into Argus, with Grafana for the long view → *Status page*.
+6. **Alert unit:** one incident per collection for Argus's collections, with quiet updates when an
+   item joins an open incident → *Alert unit*.
+7. **Uncovered vmalert rules:** `LonghornBackupFailed` and `PvcFillingUp` stay in vmalert
+   permanently → *One owner per signal*.
+8. **Route coverage:** a homelab CI test instead of a runtime Argus check; four hostnames get
+   probes and seven are exempted with reasons → *Route coverage*.
+9. **History:** SQLite on a Longhorn volume, 7 days, holding history, the notification log,
+   incidents, the outbox and the pgBackRest ledger; `modernc.org/sqlite`; no volume backups;
+   Argus may not start while its volume can't attach. This supersedes design.md's ConfigMap state
+   → *Store*.
+10. **Ledger migration:** import once from `argus-state`, then delete the ConfigMap; a volume loss
+    may leave a few repositories red for up to a day → *Store*.
+11. **Timings:** retuned during the migration, per the policy table → *Policies*.
+12. **Shadow and rollback:** 1 day of shadow per milestone, no overlap period after cutover →
+    *Rollout*.
+13. **mTLS:** the Argus identity is constrained to the exact paths it probes → *Security*.
+14. **Gatus database:** deleted with its backups at retirement → *Rollout*.
+15. **Defaults the owner accepted:**
+    - daily reminders (weekly for `stale`);
+    - the weekly test message on Mondays at 06:00 UTC;
+    - the Sunday 03:25–03:50 UTC maintenance window for everything;
+    - a 2 GiB volume pruned hourly;
+    - a closed loopback port for the self-test;
+    - `argus once -state` for a copied database.
