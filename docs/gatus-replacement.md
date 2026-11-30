@@ -71,7 +71,7 @@ released chart.
 | Domain registration | RDAP expiry of `noqer.com`, hourly | Argus `domain`, plus registry status and nameservers |
 | Kubernetes API | `/readyz` on the VIP and the three control planes, certificate > 30 days, unverified TLS | Argus `http` with the cluster CA and its own token |
 | Log-derived signals | PostgreSQL PANIC and stuck WAL archiving, PGO operator OOM kills and restarts, approver-policy denials, three SSH login rules, journal freshness of 4 hosts, etcd WAL `slow fdatasync` of 3 members (14) | **vmalert** (*Not in Argus*) |
-| Upstream repositories | 118 GitHub and 1 Codeberg `archived == false`, every 6 h, one request each | Argus `upstreams` collection, batched |
+| Upstream repositories | 118 GitHub and 1 Codeberg `archived == false`, every 6 h, one request each; no check of last activity | Argus `upstreams` collection, batched, plus a quiet `stale` result |
 | Relayed alerts | t3-mesh hub `/alerts/<name>` (3 machines × 4 kinds, plus `stale-config`) | Argus `http` |
 | Argus verdicts | 67 relay checks | gone: Argus notifies natively |
 | **Engine:** schedule | per-check interval (1 min to 6 h), all checks at startup, global concurrency 3 | Argus scheduler with per-item offsets |
@@ -210,11 +210,30 @@ certificate; if it isn't, `serverName` names one that is.
 
 `upstreams` reads the source catalog (`apps/gatus/upstream-catalog.yaml` moves to
 `platform/argus`; the wrapper chart converts it to JSON in a ConfigMap, since Argus parses no YAML).
-- GitHub repositories are read in one GraphQL query per 100 (`isArchived`, `nameWithOwner`): two
-  requests per pass instead of 118 plus redirects, so the rate budget stops depending on catalog
-  size or restarts. Codeberg uses the Forgejo REST `archived` field.
-- Dimensions: `archived`, `found`, and `renamed` (the canonical name differs from the catalog key;
-  fix the catalog). Plus `collection`, which fails closed on 401, 403, 429, 5xx and GraphQL errors.
+- **GitHub** repositories are read in one GraphQL query per 100: `isArchived`, `nameWithOwner`,
+  the default branch's head commit date (`defaultBranchRef.target.committedDate`) and
+  `latestRelease.publishedAt`. None of these fields is a connection, so a query still costs one
+  rate-limit point: two requests per pass instead of 118 plus redirects. The rate budget stops
+  depending on catalog size or restarts.
+- **Codeberg** uses Forgejo REST: the repository's `archived` field, its default branch's commit
+  `timestamp`, and the newest release. That is three requests for the one repository.
+- Dimensions:
+  - `archived`;
+  - `found`;
+  - `renamed`: the canonical name differs from the catalog key; fix the catalog.
+  - `stale`: neither a default-branch commit nor a release in `staleAfterDays` (default 365).
+- `stale` details:
+  - A repository may set its own `staleAfterDays` in the catalog, with a required comment, for
+    stable projects that rarely change.
+  - `pushedAt` is not used, because pushes to bot branches (Renovate, Dependabot) refresh it.
+  - `stale` is `n/a` for an archived or exempt repository.
+  - It fails as `no_activity` when the repository has neither a commit date nor a release, and as
+    `invalid_timestamp` for a date in the future.
+  - Values carry `lastCommitAt`, `latestReleaseAt` and the age in days.
+  - A recent commit is a signal, not proof of maintenance: bot dependency bumps keep dead
+    projects fresh. A stale repository therefore asks for a look, not an action. It is notified
+    quietly (*Policies*).
+- `collection` fails closed on 401, 403, 429, 5xx and GraphQL errors.
 - Interval 6 h. Exemptions keep `private: true`, a comment and an owner, as the catalog contract in
   `tests/gitops/test_image_digest_contract.py` requires.
 - The fine-grained public-metadata token moves from the `gatus` SOPS document to Argus's. It
@@ -304,7 +323,8 @@ hostname that is neither the URL host of an `http` or `tls` probe (or of the DoH
 "policies": {
   "standard": {"afterSeconds": 1200, "resolveAfterSeconds": 600, "reminderSeconds": 86400, "notify": "page"},
   "backups":  {"afterSeconds": 1800, "resolveAfterSeconds": 0, "reminderSeconds": 86400, "notify": "page"},
-  "upstream": {"afterSeconds": 0, "minFailures": 1, "resolveAfterSeconds": 0, "reminderSeconds": 86400, "notify": "page"}
+  "upstream": {"afterSeconds": 0, "minFailures": 1, "resolveAfterSeconds": 0, "reminderSeconds": 86400, "notify": "page",
+               "dimensions": {"stale": {"notify": "quiet", "reminderSeconds": 604800}}}
 }
 ```
 
@@ -316,6 +336,11 @@ hostname that is neither the URL host of an `http` or `tls` probe (or of the DoH
   - `page`: a normal Telegram message;
   - `quiet`: a message sent with `disable_notification`;
   - `none`: the status page only.
+- `dimensions` overrides `notify` and `reminderSeconds` for named dimensions.
+  - An item notifies at the loudest level among its failing dimensions, and reminds at that
+    dimension's interval.
+  - The upstream policy uses this to make `stale` quiet with weekly reminders, while `archived`,
+    `found` and `renamed` still page daily.
 - Durations replace Gatus's counts because they keep their meaning when an interval changes.
 
 **Timing parity.** Gatus pages at the Nth consecutive failure, (N−1) × interval after the first
@@ -579,7 +604,7 @@ A group file (one per group, strict JSON):
 ```
 internal/probe            kinds http, tcp, tls, dns, ssh, domain; identities, OAuth2 token cache, resolvers, scheduler offsets
 internal/checks/probes    probe groups as collections; built-in internet gate; groupFiles loading
-internal/checks/upstreams GitHub GraphQL batch, Forgejo REST, catalog file
+internal/checks/upstreams GitHub GraphQL batch, Forgejo REST, catalog file, staleness
 internal/checks/routes    HTTPRoute hostname coverage
 internal/alert            dependency graph, state machine, policies, maintenance, mute, persistence (alerts.json)
 internal/notify/telegram  batching, retries, collapse, getMe health
@@ -597,6 +622,12 @@ Tests:
   flapping mid-window, maintenance boundaries, restart from stored state, removed items, and
   delivery collapse;
 - `alerts.json` through the fake API server, with the same cases as the ledger;
+- upstream fixtures:
+  - archived, missing and renamed repositories;
+  - stale by commit and by release;
+  - a catalog override;
+  - no activity and future dates;
+  - per-dimension `notify`;
 - hygiene fixtures for every new external body;
 - the edge-against-released-chart config check with probes and alerting present.
 
