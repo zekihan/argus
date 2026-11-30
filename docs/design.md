@@ -39,7 +39,9 @@ designs that step: Argus takes over probing, alerting and the status page, and G
 - **Keep backrestwatch's security posture without the nginx sidecar.** Argus serves TLS natively from
   the cert-manager Secret and re-reads the certificate when its files change, so neither Reloader
   nor a pod restart is needed. It requires the bearer token (backrestwatch's `auth.go`) on every
-  route except `/healthz`. Ingress is limited to the Gatus pod.
+  route except `/healthz`. Ingress is limited to the Gatus pod. *(Superseded by gatus-replacement.md:
+  the API admits per-consumer tokens and SDash, and the `ui` and `public` listeners serve the status
+  page and `/watchdog` without the token.)*
 - **Same release pattern as every other owned app.**
   - Argus uses the shared `zekihan/release-workflows` edge and release flow unchanged: a nightly `edge`
     image, a stable chart published on `vX.Y.Z` tags, and homelab pinning the released chart with an
@@ -634,4 +636,6 @@ These supersede decisions here:
   *State and single writer*; the ledger semantics stay.
 - `modernc.org/sqlite` is an exception to *Stdlib only*.
 - *Gatus wiring* is replaced by native alerting in Argus.
+- The API's single Gatus consumer becomes per-consumer tokens, plus unauthenticated `ui` and `public`
+  listeners (*Keep backrestwatch's security posture*).
 - The `workloads` check is dropped, because vmalert covers it.
