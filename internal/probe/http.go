@@ -28,6 +28,7 @@ const (
 type HTTPConfig struct {
 	TLSOptions
 
+	UserAgent          string
 	URL                string
 	Method             string
 	RequestBody        string
@@ -181,6 +182,12 @@ func validatedHeaders(headers http.Header) (http.Header, error) {
 		}
 	}
 	return out, nil
+}
+
+func setUserAgent(req *http.Request, userAgent string) {
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
 }
 
 func headerName(field string) bool {
@@ -387,6 +394,7 @@ func (p *httpProbe) roundTrip(
 	onOrigin bool,
 	identity *tls.Certificate,
 ) (*http.Response, func()) {
+	setUserAgent(req, p.config.UserAgent)
 	target := p.target
 	opts := p.config.TLSOptions
 	if !onOrigin {

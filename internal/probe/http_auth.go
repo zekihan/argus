@@ -24,17 +24,18 @@ const (
 )
 
 type IdentityFiles struct {
-	CertFile string
-	KeyFile  string
+	CertFile string `json:"certFile,omitempty"`
+	KeyFile  string `json:"keyFile,omitempty"`
 }
 
 type OAuth2Config struct {
-	TokenURL         string
-	ClientIDFile     string
-	ClientSecretFile string
-	Scopes           []string
-	AllowedURLs      []string
-	CAFile           string
+	TokenURL         string   `json:"tokenURL,omitempty"`
+	ClientIDFile     string   `json:"clientIDFile,omitempty"`
+	ClientSecretFile string   `json:"clientSecretFile,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
+	AllowedURLs      []string `json:"allowedURLs,omitempty"`
+	CAFile           string   `json:"caFile,omitempty"`
+	UserAgent        string   `json:"-"`
 }
 
 // OAuth2Client shares one cached token across probes configured with this client.
@@ -136,6 +137,7 @@ func (c *OAuth2Client) fetch(
 		return "", time.Time{}, tokenUnavailable
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	setUserAgent(req, c.config.UserAgent)
 	req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
 	transport := &http.Transport{TLSClientConfig: trust, DisableKeepAlives: true}
 	start := attempt.now()
@@ -199,10 +201,10 @@ func validBearer(value string) bool {
 }
 
 type ServiceAccountTarget struct {
-	Origin string
-	Dial   string // IP:port
-	SAN    string
-	Path   string
+	Origin string `json:"origin,omitempty"`
+	Dial   string `json:"dial,omitempty"` // IP:port
+	SAN    string `json:"san,omitempty"`
+	Path   string `json:"path,omitempty"`
 }
 
 type ServiceAccountConfig struct {

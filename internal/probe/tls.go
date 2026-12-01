@@ -118,16 +118,17 @@ func handshake(
 		return nil, err
 	}
 	values[dimTLS] = result.OK
-	certificate(client.ConnectionState(), attempt.now(), days, values)
+	certificate(client.ConnectionState().PeerCertificates[0].NotAfter, attempt, days, values)
 	return client, nil
 }
 
-func certificate(state tls.ConnectionState, now time.Time, days int, values map[string]string) {
+func certificate(expiry time.Time, attempt Attempt, days int, values map[string]string) {
+	attempt.certificate(expiry)
 	// Preserve an expiry failure from any preceding hop.
 	if days == 0 || !result.Healthy(values[dimCertificate]) {
 		return
 	}
-	remaining := state.PeerCertificates[0].NotAfter.Sub(now)
+	remaining := expiry.Sub(attempt.now())
 	if remaining < time.Duration(days)*day {
 		values[dimCertificate] = result.Reason("expires_soon", result.Days(remaining.Hours()/24))
 		return

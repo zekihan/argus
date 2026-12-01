@@ -53,8 +53,12 @@ func (p *httpProbe) refusal(ctx context.Context, attempt Attempt, values map[str
 	defer stop()
 
 	var evidence refusalEvidence
+	var expiry time.Time
 	trust.VerifyConnection = func(state tls.ConnectionState) error {
 		evidence.verified = len(state.VerifiedChains) != 0
+		if evidence.verified {
+			expiry = state.PeerCertificates[0].NotAfter
+		}
 		return nil
 	}
 	trust.GetClientCertificate = func(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -73,8 +77,8 @@ func (p *httpProbe) refusal(ctx context.Context, attempt Attempt, values map[str
 	} else {
 		values[dimTLS] = p.readRefusal(ctx, client, evidence)
 	}
-	if evidence.verified {
-		certificate(client.ConnectionState(), attempt.now(), opts.CertMinDays, values)
+	if !expiry.IsZero() {
+		certificate(expiry, attempt, opts.CertMinDays, values)
 	}
 	if values[dimTLS] == result.OK {
 		latency(attempt, p.config.MaxLatencyMs, values)
@@ -137,6 +141,7 @@ func (p *httpProbe) readRefusal(
 		return handshakeFailed
 	}
 	req.Header, req.Close = p.config.Headers.Clone(), true
+	setUserAgent(req, p.config.UserAgent)
 	if err != nil {
 		if writeErr := req.Write(client); writeErr != nil {
 			return evidence.finish(ctx, writeErr, 0)
