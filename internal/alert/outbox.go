@@ -488,6 +488,10 @@ func (e *Engine) finish(
 		return
 	}
 	d.health.sent(outcome, now)
+	if len(d.notices) == store.MaxOutboxRows {
+		copy(d.notices, d.notices[1:])
+		d.notices = d.notices[:store.MaxOutboxRows-1]
+	}
 	d.notices = append(d.notices, store.Notification{
 		At: now, Kind: part.Kind, Outcome: string(outcome.Code),
 		Text: part.Text, IncidentIDs: part.IncidentIDs,

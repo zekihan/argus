@@ -521,6 +521,32 @@ func TestMalformedOutboxIncidentIDsReplayAsText(t *testing.T) {
 	}
 }
 
+func TestOutboxNoticesStayBoundedDuringStoreFailure(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.persist()
+	execScenarioSQL(t, s, `CREATE TRIGGER write_failure BEFORE INSERT ON notifications
+		BEGIN SELECT raise(FAIL, 'synthetic store error'); END;`)
+	s.delivery(newFakeBot(t).client, false)
+	s.sample(testCheck, testDim)
+	s.tick()
+	part := s.e.delivery.ordered()[0]
+	for minute := range store.MaxOutboxRows + 2 {
+		s.at(minute)
+		s.e.finish(t.Context(), part, telegram.Outcome{Code: telegram.Unavailable}, s.now)
+	}
+	if notices := s.e.delivery.notices; len(notices) != store.MaxOutboxRows ||
+		!notices[0].At.Equal(monday.Add(2*time.Minute)) ||
+		!notices[len(notices)-1].At.Equal(s.now) ||
+		s.db.Health().LastWrite != store.Unpersisted {
+		t.Fatal("expected the most recent bounded notices during store failure", len(notices))
+	}
+	execScenarioSQL(t, s, "DROP TRIGGER write_failure")
+	s.e.finish(t.Context(), part, telegram.Outcome{Code: telegram.OK}, s.now)
+	if len(s.e.delivery.notices) != 0 || len(s.storedOutbox()) != 0 {
+		t.Fatal("delivery writes did not flush after the store recovered")
+	}
+}
+
 func TestOutboxReadFailureDegradesNotifierAndRecovers(t *testing.T) {
 	s := newScenario(t, collection(testCheck, 0, 0, 1))
 	s.persist()
