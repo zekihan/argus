@@ -302,6 +302,53 @@ func TestDetailDimensions(t *testing.T) {
 	}
 }
 
+func TestBestEffortLocalReplicaSchedulingFailure(t *testing.T) {
+	const (
+		local = "LocalReplicaSchedulingFailure"
+		be    = "best-effort"
+	)
+	running := `{"spec":{"volumeName":"pvc-123","healthyAt":"x"},"status":{"currentState":"running"}}`
+	cases := []struct {
+		name, locality, reason string
+		replicas, running      int
+		want                   string
+	}{
+		{"all replicas healthy", be, local, 1, 1, "ok"},
+		{"more healthy than desired", be, local, 1, 2, "ok"},
+		{"a replica missing", be, local, 2, 1, "not_scheduled"},
+		{"no replica running", be, local, 1, 0, "not_scheduled"},
+		{"zero desired", be, local, 0, 0, "not_scheduled"},
+		{"strict-local", "strict-local", local, 1, 1, "not_scheduled"},
+		{"disabled", "disabled", local, 1, 1, "not_scheduled"},
+		{"locality unset", "", local, 1, 1, "not_scheduled"},
+		{"replica scheduling failure", be, "ReplicaSchedulingFailure", 1, 1, "not_scheduled"},
+		{"no reason", be, "", 1, 1, "not_scheduled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := healthy(t)
+			v := &s.Volumes[0]
+			v.Status.State, v.Spec.NumberOfReplicas = "attached", tc.replicas
+			v.Spec.DataLocality = tc.locality
+			v.Status.Conditions = []kube.Condition{
+				{Type: "Scheduled", Status: "False", Reason: tc.reason},
+			}
+			s.Replicas = nil
+			for range tc.running {
+				s.Replicas = append(s.Replicas, decode[Replica](t, running))
+			}
+			_, h := verdict(t, s)
+			_, e := h.Get(t, VolumesRoute+"/bazarr/bazarr-state")
+			if e.Results["scheduled"] != tc.want {
+				t.Fatal(e.Results)
+			}
+			if tc.locality != "" && e.Values["dataLocality"] != tc.locality {
+				t.Fatal(e.Values)
+			}
+		})
+	}
+}
+
 func TestFailedRefreshNeverExposesCredentials(t *testing.T) {
 	for _, err := range []error{errors.New("secret-token"), &kube.Error{Code: kube.CodeForbidden, Status: 403, Path: "/apis/longhorn.io"}} {
 		h := checktest.New(New(cfg, &fakeAPI{err: err}), now).Refresh(t)

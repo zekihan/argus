@@ -40,6 +40,7 @@ type Volume struct {
 	Spec     struct {
 		Size             string `json:"size"`
 		NumberOfReplicas int    `json:"numberOfReplicas"`
+		DataLocality     string `json:"dataLocality"`
 	} `json:"spec"`
 	Status struct {
 		State            string           `json:"state"`
@@ -305,6 +306,21 @@ func robustnessResult(v Volume) string {
 	}
 }
 
+// scheduledResult is the Scheduled condition, except that a best-effort volume
+// whose only failure is placing its extra local replica is ok while every
+// requested replica is healthy: the local copy is an optimisation, not redundancy.
+func scheduledResult(v Volume, healthy int) string {
+	condition, ok := kube.FindCondition(v.Status.Conditions, "Scheduled")
+	if ok && condition.Status == "False" &&
+		condition.Reason == "LocalReplicaSchedulingFailure" &&
+		v.Spec.DataLocality == "best-effort" &&
+		v.Spec.NumberOfReplicas > 0 &&
+		healthy >= v.Spec.NumberOfReplicas {
+		return result.OK
+	}
+	return conditionResult(v.Status.Conditions, "Scheduled", "False", "not_scheduled")
+}
+
 // healthyReplicas counts running, non-failed replicas of the volume.
 func healthyReplicas(name string, replicas []Replica) int {
 	healthy := 0
@@ -354,12 +370,7 @@ func (c *Check) volume(key string, v Volume, replicas []Replica, now time.Time) 
 		}
 		values["replicasHealthy"] = healthy
 	}
-	results["scheduled"] = conditionResult(
-		v.Status.Conditions,
-		"Scheduled",
-		"False",
-		"not_scheduled",
-	)
+	results["scheduled"] = scheduledResult(v, healthy)
 	results["snapshots"] = conditionResult(
 		v.Status.Conditions,
 		"TooManySnapshots",
@@ -371,6 +382,9 @@ func (c *Check) volume(key string, v Volume, replicas []Replica, now time.Time) 
 	}
 	values["actualSizeBytes"] = v.Status.ActualSize
 	values["replicasDesired"] = desired
+	if v.Spec.DataLocality != "" {
+		values["dataLocality"] = result.SafeName(v.Spec.DataLocality)
+	}
 	values["attached"] = attached
 	values["volume"] = result.SafeName(v.Metadata.Name)
 	values["state"] = result.SafeName(v.Status.State)
