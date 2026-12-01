@@ -139,12 +139,22 @@ func validateHTTPTrust(config HTTPConfig, hasAuth bool) error {
 		config.ServerName != "" || config.CAFile != "" || config.Method != http.MethodGet) {
 		return errors.New("invalid service-account TLS or method override")
 	}
+	// A bearer token is bound to its URL's host: a different verified name would
+	// hand it to any server that proves that name.
+	if hasAuth && config.ServerName != "" && !sameHost(config.URL, config.ServerName) {
+		return errors.New("authenticated probes can't override the server name")
+	}
 	if config.ClientCertRequired &&
 		(config.Identity != nil || hasAuth || config.Redirects == follow ||
 			len(config.Status) != 0 || len(config.Body) != 0) {
 		return errors.New("invalid client certificate refusal options")
 	}
 	return nil
+}
+
+func sameHost(rawURL, name string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && strings.EqualFold(u.Hostname(), name)
 }
 
 func validatedHeaders(headers http.Header) (http.Header, error) {

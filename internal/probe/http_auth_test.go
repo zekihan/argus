@@ -328,3 +328,33 @@ func TestIdentityRotationAndRedirectBoundary(t *testing.T) {
 	replaceProbeFile(t, files.CertFile, []byte("client-identity-secret"))
 	expectDimensions(t, executeProbe(t, p), map[string]string{dimAuth: "identity_unavailable"})
 }
+
+func TestAuthenticatedProbeCannotOverrideServerName(t *testing.T) {
+	oauth, err := NewOAuth2Client(OAuth2Config{
+		TokenURL: "https://auth.example/token", ClientIDFile: "/id",
+		ClientSecretFile: "/secret", AllowedURLs: []string{"https://allowed.example/target"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, config := range map[string]HTTPConfig{
+		"bearer": {
+			URL: "https://allowed.example/target", BearerFile: "/token",
+			Redirects: "none", ServerName: "other.example",
+		},
+		"oauth2": {
+			URL: "https://allowed.example/target", Redirects: "none",
+			ServerName: "other.example", OAuth2: oauth,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := NewHTTP(config, nil, nil); err == nil {
+				t.Fatal("a token could reach a server proving another name")
+			}
+			config.ServerName = "ALLOWED.example"
+			if _, err := NewHTTP(config, nil, nil); err != nil {
+				t.Fatal("the URL's own host was rejected:", err)
+			}
+		})
+	}
+}

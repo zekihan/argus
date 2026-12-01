@@ -64,7 +64,10 @@ func (p *httpProbe) refusal(ctx context.Context, attempt Attempt, values map[str
 	client := tls.Client(conn, trust)
 	err = client.HandshakeContext(ctx)
 	if err != nil {
-		values[dimTLS] = evidence.finish(err, tls.VersionTLS12)
+		values[dimTLS] = evidence.finish(ctx, err, tls.VersionTLS12)
+		if _, invalid := errors.AsType[*tls.CertificateVerificationError](err); invalid {
+			values[dimCertificate] = "invalid_certificate"
+		}
 	} else if !evidence.requested {
 		values[dimTLS] = "no_certificate_request"
 	} else {
@@ -78,7 +81,7 @@ func (p *httpProbe) refusal(ctx context.Context, attempt Attempt, values map[str
 	}
 }
 
-func (e refusalEvidence) finish(err error, phase uint16) string {
+func (e refusalEvidence) finish(ctx context.Context, err error, phase uint16) string {
 	if e.verified && e.requested && e.version == phase && isRefusalAlert(err, phase) {
 		return result.OK
 	}
@@ -86,7 +89,7 @@ func (e refusalEvidence) finish(err error, phase uint16) string {
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return inconclusive
 	}
-	return handshakeFailed
+	return failureCode(ctx, err, handshakeFailed)
 }
 
 func isRefusalAlert(err error, phase uint16) bool {
@@ -119,10 +122,10 @@ func (p *httpProbe) readRefusal(
 	reader := bufio.NewReader(io.LimitReader(client, maxBody))
 	_, err := reader.Peek(1)
 	if err != nil && !refusalReadTimedOut(err) {
-		return evidence.finish(err, tls.VersionTLS13)
+		return evidence.finish(ctx, err, tls.VersionTLS13)
 	}
 	if ctx.Err() != nil || hasDeadline && !time.Now().Before(deadline) {
-		return handshakeFailed
+		return failureCode(ctx, context.DeadlineExceeded, handshakeFailed)
 	}
 	if deadlineErr := client.SetReadDeadline(deadline); deadlineErr != nil {
 		return handshakeFailed
@@ -136,12 +139,12 @@ func (p *httpProbe) readRefusal(
 	req.Header, req.Close = p.config.Headers.Clone(), true
 	if err != nil {
 		if writeErr := req.Write(client); writeErr != nil {
-			return evidence.finish(writeErr, 0)
+			return evidence.finish(ctx, writeErr, 0)
 		}
 	}
 	resp, err := http.ReadResponse(reader, req)
 	if err != nil {
-		return evidence.finish(err, 0)
+		return evidence.finish(ctx, err, 0)
 	}
 	// Close the socket before the response body, which may try to drain it.
 	_ = client.Close()
