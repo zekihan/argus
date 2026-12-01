@@ -50,6 +50,15 @@ func Reason(name string, params ...Param) string {
 	return name + "(" + strings.Join(values, ", ") + ")"
 }
 
+// ReasonCode removes display parameters from a result produced by a check.
+func ReasonCode(value string) string {
+	name, _, _ := strings.Cut(value, "(")
+	if len(name) > 64 || !code.MatchString(name) {
+		return "unknown"
+	}
+	return name
+}
+
 // Dur formats seconds as 2d0h, 1h30m, 5m or 45s.
 func Dur(seconds float64) Param { return Param{Duration(seconds)} }
 
@@ -141,6 +150,10 @@ type Item struct {
 	Target  string            `json:"Target"`
 	Results map[string]string `json:"Results"`
 	Values  map[string]any    `json:"Values"`
+	// DetailDimensions can contain display text. History records only a fixed
+	// failure code for these dimensions.
+	DetailDimensions []string       `json:"-"`
+	Latency          *time.Duration `json:"-"`
 	// Refine, when set, re-derives time-dependent results at response time.
 	Refine func(now time.Time, item *Item) `json:"-"`
 }
@@ -274,9 +287,11 @@ func (c Collection) Find(target string) (Item, bool) {
 // Refined returns the item with time-dependent results derived for now.
 func (it Item) Refined(now time.Time) Item {
 	out := Item{
-		Target:  it.Target,
-		Results: make(map[string]string, len(it.Results)+1),
-		Values:  copyValues(it.Values),
+		Target:           it.Target,
+		Results:          make(map[string]string, len(it.Results)+1),
+		Values:           copyValues(it.Values),
+		DetailDimensions: it.DetailDimensions,
+		Latency:          it.Latency,
 	}
 	maps.Copy(out.Results, it.Results)
 	if it.Refine != nil {
