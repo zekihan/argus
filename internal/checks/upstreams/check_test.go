@@ -2,6 +2,7 @@ package upstreams
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -173,7 +174,7 @@ func checkGitHubItems(t *testing.T, c result.Collection, count int) {
 	}
 }
 
-func checkResponseWithRunner(t *testing.T, ch *Check, want string) {
+func checkResponseWithRunner(t *testing.T, ch *Check, want, source string) {
 	t.Helper()
 	var logs bytes.Buffer
 	r := runner.New(slog.New(slog.NewTextHandler(&logs, nil)), "test", nil, time.Minute)
@@ -188,6 +189,9 @@ func checkResponseWithRunner(t *testing.T, ch *Check, want string) {
 	if err != nil || bytes.Contains(data, []byte(fixtureToken)) ||
 		strings.Contains(logs.String(), fixtureToken) {
 		t.Fatalf("unsafe runner output, marshal error: %v", err)
+	}
+	if !strings.Contains(logs.String(), "source="+source) {
+		t.Fatalf("missing source attribution in %s", &logs)
 	}
 }
 
@@ -217,12 +221,12 @@ func githubMetadata(name string, archived bool, commit, release string) map[stri
 	return data
 }
 
-func TestGitHubChunksAt100(t *testing.T) {
+func TestGitHubChunksAt25(t *testing.T) {
 	entries := make([]config.UpstreamEntry, 119)
 	for i := range entries {
 		entries[i].Repository = "org/repo-" + strconv.Itoa(i)
 	}
-	batches := make(chan int, 3)
+	batches := make(chan int, len(entries))
 	ch := fixture(t, entries, func(w http.ResponseWriter, req *http.Request) {
 		checkGitHubRequest(t, req)
 		var input map[string]string
@@ -231,11 +235,8 @@ func TestGitHubChunksAt100(t *testing.T) {
 		}
 		query := input["query"]
 		count := strings.Count(query, ": repository(")
+		start := len(batches) * 25
 		batches <- count
-		start := 0
-		if count == 19 {
-			start = 100
-		}
 		data := make(map[string]any, count)
 		for i := range count {
 			entry := entries[start+i].Repository
@@ -251,7 +252,60 @@ func TestGitHubChunksAt100(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	})
 	c := collect(t, ch)
-	if len(batches) != 2 || <-batches != 100 || <-batches != 19 || len(c.Items) != len(entries) {
+	close(batches)
+	var counts []int
+	for count := range batches {
+		counts = append(counts, count)
+	}
+	if !slices.Equal(counts, []int{25, 25, 25, 25, 19}) || len(c.Items) != len(entries) {
 		t.Fatalf("unexpected batches or item count (%d items)", len(c.Items))
+	}
+}
+
+func TestRetryDelay(t *testing.T) {
+	ch := &Check{}
+	const interval = 6 * time.Hour
+	for _, minutes := range []int{10, 20, 40, 80, 160, 320, 360, 360} {
+		want := time.Duration(minutes) * time.Minute
+		if got := ch.NextPollDelay(interval, sampleTime, context.DeadlineExceeded); got != want {
+			t.Fatalf("delay = %s, want %s", got, want)
+		}
+	}
+	if got := ch.NextPollDelay(interval, sampleTime, nil); got != interval {
+		t.Fatalf("delay after success = %s, want %s", got, interval)
+	}
+	if got := ch.NextPollDelay(interval, sampleTime, runner.Fail(apiError)); got != 10*time.Minute {
+		t.Fatalf("delay after next failure = %s", got)
+	}
+	ch.githubBlockedUntil = sampleTime.Add(7 * time.Hour)
+	if got := ch.NextPollDelay(interval, sampleTime, runner.Fail(rateLimited)); got != 7*time.Hour {
+		t.Fatalf("delay during rate-limit block = %s", got)
+	}
+	ch.NextPollDelay(interval, ch.githubBlockedUntil, nil)
+	if got := ch.NextPollDelay(
+		5*time.Minute,
+		ch.githubBlockedUntil,
+		runner.Fail(apiError),
+	); got != 5*time.Minute {
+		t.Fatalf("delay for short interval = %s", got)
+	}
+}
+
+func TestUpstreamRequestTimeout(t *testing.T) {
+	ch := New(config.Upstreams{
+		Catalog: []config.UpstreamEntry{{Repository: "org/repo", Host: "codeberg.org"}},
+	}, 30*time.Second)
+	ch.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		deadline, ok := req.Context().Deadline()
+		if !ok || time.Until(deadline) > 30*time.Second || time.Until(deadline) < 29*time.Second {
+			t.Errorf("HTTP deadline = %s, want 30 seconds", time.Until(deadline))
+		}
+		return nil, context.DeadlineExceeded
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	_, err := ch.Collect(ctx, time.Now)
+	if code := runner.Code(err); code != "timeout" {
+		t.Fatalf("collection error = %s, want timeout", code)
 	}
 }

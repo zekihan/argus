@@ -82,7 +82,7 @@ func TestForgejoActivityFailureFailsCollection(t *testing.T) {
 				http.StatusForbidden:       apiError,
 				http.StatusTooManyRequests: rateLimited,
 			}
-			checkResponseWithRunner(t, ch, codes[status])
+			checkResponseWithRunner(t, ch, codes[status], "forgejo")
 		})
 	}
 }
@@ -93,7 +93,7 @@ func TestGitHubCollectionFailuresAndHygiene(t *testing.T) {
 		name, body, code string
 		status           int
 	}{
-		{"server error", fixtureToken, apiError, http.StatusBadGateway},
+		{"502 bad gateway", fixtureToken, apiError, http.StatusBadGateway},
 		{"forbidden", fixtureToken, apiError, http.StatusForbidden},
 		{"unauthorized", fixtureToken, apiError, http.StatusUnauthorized},
 		{"malformed JSON", fixtureToken, invalidResponse, http.StatusOK},
@@ -109,7 +109,7 @@ func TestGitHubCollectionFailuresAndHygiene(t *testing.T) {
 				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			})
-			checkResponseWithRunner(t, ch, tc.code)
+			checkResponseWithRunner(t, ch, tc.code, "github")
 		})
 	}
 }
@@ -125,7 +125,7 @@ func TestGitHubDoesNotFollowRedirects(t *testing.T) {
 					http.Redirect(w, req, location, http.StatusTemporaryRedirect)
 				},
 			)
-			checkResponseWithRunner(t, ch, apiError)
+			checkResponseWithRunner(t, ch, apiError, "github")
 		})
 	}
 }
@@ -178,7 +178,7 @@ func TestGitHubRateLimitDelaysNextRequest(t *testing.T) {
 }
 
 func TestGitHubStopsBatchingWhenBudgetExhausted(t *testing.T) {
-	entries := make([]config.UpstreamEntry, 101)
+	entries := make([]config.UpstreamEntry, 26)
 	for i := range entries {
 		entries[i].Repository = "org/repo-" + strconv.Itoa(i)
 	}
@@ -188,7 +188,7 @@ func TestGitHubStopsBatchingWhenBudgetExhausted(t *testing.T) {
 		calls.Add(1)
 		w.Header().Set("X-Ratelimit-Remaining", "0")
 		fmt.Fprint(w, `{"data":{`)
-		for i, entry := range entries[:100] {
+		for i, entry := range entries[:25] {
 			if i > 0 {
 				fmt.Fprint(w, ",")
 			}

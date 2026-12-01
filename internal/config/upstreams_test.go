@@ -24,8 +24,27 @@ func TestUpstreamsOptionalAndScheduled(t *testing.T) {
 		t.Fatalf("enabled=%v", enabled)
 	}
 	interval, timeout, maxAge := cfg.Timing(enabled[0].Schedule)
-	if interval != 21600 || timeout != cfg.CollectionTimeoutSeconds || maxAge != 64800 {
+	if interval != 21600 || timeout != 180 || maxAge != 64800 {
 		t.Fatalf("interval=%d timeout=%d maxSampleAge=%d", interval, timeout, maxAge)
+	}
+	if got := cfg.Checks.Upstreams.RequestTimeoutSeconds; got != 30 {
+		t.Fatalf("upstream request timeout = %d, want 30", got)
+	}
+}
+
+func TestUpstreamsTimeoutOverride(t *testing.T) {
+	cfg, err := Parse(
+		[]byte(`{"requestTimeoutSeconds":50,"collectionTimeoutSeconds":60,"maxSampleAgeSeconds":300,
+		"checks":{"upstreams":{"enabled":true,"requestTimeoutSeconds":20,"collectionTimeoutSeconds":40,
+		"catalog":[{"repository":"forgejo/forgejo","host":"codeberg.org"}]}}}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := cfg.Checks.Upstreams
+	if u.RequestTimeoutSeconds != 20 || u.CollectionTimeoutSeconds != 40 ||
+		cfg.RequestTimeoutSeconds != 50 || cfg.CollectionTimeoutSeconds != 60 {
+		t.Fatalf("unexpected global or upstream timeouts: %+v", u)
 	}
 }
 
@@ -67,6 +86,12 @@ func TestUpstreamsRejectsInvalidConfig(t *testing.T) {
 		`{"enabled":true}`,
 		`{"enabled":true,"catalog":[{"repository":"org/repo"}]}`,
 		`{"enabled":true,"catalog":[{"repository":"org/repo","host":"codeberg.org"}],"intervalSeconds":-1}`,
+		`{"requestTimeoutSeconds":-1}`,
+		`{"collectionTimeoutSeconds":-1}`,
+		`{"requestTimeoutSeconds":180}`,
+		`{"requestTimeoutSeconds":181}`,
+		`{"collectionTimeoutSeconds":21600}`,
+		`{"collectionTimeoutSeconds":21601}`,
 		`{"typo":true}`,
 		`{"githubTokenFile":"relative"}`,
 		`{"catalogFile":"relative"}`,

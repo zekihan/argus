@@ -708,14 +708,17 @@ func (c *Config) validateChecks() error {
 	}
 	for _, check := range c.Enabled() {
 		interval, timeout, maxAge := c.Timing(check.Schedule)
-		if err := timing(
-			check.Name+".",
-			interval,
-			timeout,
-			maxAge,
-			c.RequestTimeoutSeconds,
-		); err != nil {
-			return err
+		// Upstreams validates its separate HTTP request timeout.
+		if check.Name != checkUpstreams {
+			if err := timing(
+				check.Name+".",
+				interval,
+				timeout,
+				maxAge,
+				c.RequestTimeoutSeconds,
+			); err != nil {
+				return err
+			}
 		}
 		if err := check.validate(); err != nil {
 			return fmt.Errorf("checks.%s: %w", check.Name, err)

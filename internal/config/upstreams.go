@@ -21,10 +21,11 @@ type Upstreams struct {
 	Schedule
 	AlertSettings
 
-	Enabled         bool            `json:"enabled,omitempty"`
-	GitHubTokenFile string          `json:"githubTokenFile,omitempty"`
-	Catalog         []UpstreamEntry `json:"catalog,omitempty"`
-	CatalogFile     string          `json:"catalogFile,omitempty"`
+	Enabled               bool            `json:"enabled,omitempty"`
+	RequestTimeoutSeconds int             `json:"requestTimeoutSeconds,omitempty"`
+	GitHubTokenFile       string          `json:"githubTokenFile,omitempty"`
+	Catalog               []UpstreamEntry `json:"catalog,omitempty"`
+	CatalogFile           string          `json:"catalogFile,omitempty"`
 
 	fileCatalog []UpstreamEntry
 }
@@ -64,6 +65,8 @@ func (u *Upstreams) Entries() []UpstreamEntry {
 
 func (u *Upstreams) applyDefaults(c *Config) {
 	u.IntervalSeconds = orDefault(u.IntervalSeconds, 6*60*60)
+	u.CollectionTimeoutSeconds = orDefault(u.CollectionTimeoutSeconds, 180)
+	u.RequestTimeoutSeconds = orDefault(u.RequestTimeoutSeconds, 30)
 	interval, timeout, _ := c.Timing(u.Schedule)
 	if u.MaxSampleAgeSeconds == 0 && interval > 0 && interval <= maxSeconds &&
 		timeout > 0 && timeout <= maxSeconds {
@@ -72,6 +75,16 @@ func (u *Upstreams) applyDefaults(c *Config) {
 }
 
 func (u *Upstreams) validate() error {
+	if err := timing("", u.IntervalSeconds, u.CollectionTimeoutSeconds,
+		u.MaxSampleAgeSeconds, u.RequestTimeoutSeconds); err != nil {
+		return err
+	}
+	if u.RequestTimeoutSeconds >= u.CollectionTimeoutSeconds ||
+		u.CollectionTimeoutSeconds >= u.IntervalSeconds {
+		return errors.New(
+			"requestTimeoutSeconds must be less than collectionTimeoutSeconds, which must be less than intervalSeconds",
+		)
+	}
 	if u.GitHubTokenFile != "" && !upstreamFile(u.GitHubTokenFile) {
 		return errors.New("githubTokenFile must be an absolute file path")
 	}

@@ -60,6 +60,43 @@ func TestCollectionTimeoutEveryThird(t *testing.T) {
 	}
 }
 
+func TestUpstreamCollectionPagingWindow(t *testing.T) {
+	spec := collection(testCheck, 0, 0, 1)
+	spec.Unit = config.UnitItem
+	spec.Interval = 6 * time.Hour
+	spec.MaxAge = 18 * time.Hour
+	spec.Policy = (&config.Alerting{}).ResolvedPolicies()["upstream"]
+	failed := map[string]string{testItem: "timeout"}
+	passed := map[string]string{testItem: ""}
+
+	t.Run("blip", func(t *testing.T) {
+		s := newScenario(t, spec)
+		s.collect(failed, "timeout")
+		s.at(10)
+		s.collect(failed, "timeout")
+		s.empty()
+		s.at(30)
+		s.collect(passed, "")
+		s.at(360)
+		s.empty()
+	})
+
+	t.Run("continuous failure", func(t *testing.T) {
+		s := newScenario(t, spec)
+		s.collect(failed, "timeout")
+		s.at(359)
+		s.empty()
+		s.at(360)
+		s.empty()
+		s.collect(failed, "timeout")
+		m := s.expect(kindFiring)
+		if m.quiet || m.i.Item != "" || len(m.i.Failures) != 1 ||
+			m.i.Failures[0].Dimension != collectionDimension {
+			t.Fatal(m.i)
+		}
+	})
+}
+
 func TestCollectorOutageDoesNotResolveItem(t *testing.T) {
 	spec := collection(testCheck, 0, 5*time.Minute, 1)
 	spec.Unit = config.UnitItem

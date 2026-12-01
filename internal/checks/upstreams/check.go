@@ -9,6 +9,7 @@ import (
 
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/result"
+	"github.com/zekihan/argus/internal/runner"
 )
 
 const name = "upstreams"
@@ -22,6 +23,7 @@ type Check struct {
 
 	// The runner serializes collection calls.
 	githubBlockedUntil time.Time
+	retryDelay         time.Duration
 }
 
 type repository struct {
@@ -40,6 +42,23 @@ func New(cfg config.Upstreams, timeout time.Duration) *Check {
 }
 
 func (c *Check) Name() string { return name }
+
+// NextPollDelay backs off consecutive collection failures, all of which
+// indicate infrastructure trouble. Repository failures are successful samples.
+func (c *Check) NextPollDelay(interval time.Duration, now time.Time, err error) time.Duration {
+	delay := interval
+	switch {
+	case err == nil:
+		c.retryDelay = 0
+	case c.retryDelay == 0:
+		c.retryDelay = min(10*time.Minute, interval)
+		delay = c.retryDelay
+	default:
+		c.retryDelay += min(c.retryDelay, interval-c.retryDelay)
+		delay = c.retryDelay
+	}
+	return max(delay, c.githubBlockedUntil.Sub(now))
+}
 
 func (c *Check) Describe() []result.Collection {
 	items := make([]result.Item, len(c.entries))
@@ -61,14 +80,14 @@ func (c *Check) Collect(ctx context.Context, clock func() time.Time) ([]result.C
 		default:
 			repo, err := c.forgejo(ctx, entry)
 			if err != nil {
-				return nil, err
+				return nil, &runner.FailureError{Code: runner.Code(err), Source: "forgejo"}
 			}
 			repositories[entry.Repository] = repo
 		}
 	}
 	if len(github) != 0 {
 		if err := c.github(ctx, clock, github, repositories); err != nil {
-			return nil, err
+			return nil, &runner.FailureError{Code: runner.Code(err), Source: "github"}
 		}
 	}
 	collections := c.Describe()

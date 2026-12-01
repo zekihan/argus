@@ -45,6 +45,9 @@ func (c *Check) do(req *http.Request) (*http.Response, error) {
 
 func decodeResponse(r io.Reader, value any) error {
 	body, err := io.ReadAll(io.LimitReader(r, maxResponse+1))
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
 	if err != nil || len(body) > maxResponse || json.Unmarshal(body, value) != nil {
 		return runner.Fail(invalidResponse)
 	}

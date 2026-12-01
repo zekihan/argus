@@ -17,7 +17,7 @@ import (
 	"github.com/zekihan/argus/internal/runner"
 )
 
-const githubBatchSize = 100
+const githubBatchSize = 25
 
 type githubRepository struct {
 	Archived      *bool  `json:"isArchived"`
