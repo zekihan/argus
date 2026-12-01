@@ -24,6 +24,15 @@
     "collectionTimeoutSeconds": 45,
     "metricsAddress": ":9090"
   },
+  "store": {
+    "enabled": true,
+    "path": "/data/argus.db",
+    "retentionDays": 7,
+    "importLedgerFrom": {
+      "namespace": "argus",
+      "name": "argus-state"
+    }
+  },
   "checks": {
     "hosts": {
       "enabled": true,

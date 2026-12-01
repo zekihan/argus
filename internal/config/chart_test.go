@@ -85,6 +85,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	data = data[bytes.IndexByte(data, '{'):]
 	var values struct {
 		Config map[string]any            `json:"config"`
+		Store  map[string]any            `json:"store"`
 		Checks map[string]map[string]any `json:"checks"`
 	}
 	if err := json.Unmarshal(data, &values); err != nil {
@@ -98,6 +99,11 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 		"keyFile":  "/var/run/argus-tls/tls.key",
 	}
 	rendered["state"] = map[string]any{"namespace": "argus", "name": "argus-state"}
+	if values.Store["enabled"] != true {
+		t.Fatal("store is not enabled in the full-config values")
+	}
+	delete(values.Store, "enabled")
+	rendered["store"] = values.Store
 	checks := map[string]any{}
 	for name, section := range values.Checks {
 		if section["enabled"] != true {
@@ -125,9 +131,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	presentPaths(reflect.TypeFor[Config](), rendered, "", present)
 	var missing []string
 	for path := range all {
-		// Store configuration is exercised separately until the PVC and
-		// corresponding chart values ship.
-		if !present[path] && path != ".store" && !strings.HasPrefix(path, ".store.") {
+		if !present[path] {
 			missing = append(missing, path)
 		}
 	}

@@ -7,6 +7,12 @@
 {{- if and $pbs (not .Values.checks.pbs.fingerprint) (not .Values.pbs.ca) -}}
 {{- fail "checks.pbs.fingerprint or pbs.ca must pin the PBS certificate" -}}
 {{- end -}}
+{{- $tolerations := .Values.tolerations | default list -}}
+{{- if .Values.store.enabled -}}
+{{- range list "node.kubernetes.io/not-ready" "node.kubernetes.io/unreachable" -}}
+{{- $tolerations = append $tolerations (dict "key" . "operator" "Exists" "effect" "NoExecute" "tolerationSeconds" $.Values.store.nodeLossTolerationSeconds) -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,7 +21,7 @@ metadata:
   labels:
     {{- include "argus.labels" . | nindent 4 }}
 spec:
-  # One writer by construction: a new pod starts only after the old one stopped.
+  # ReadWriteOncePod also fences replacements while a deleted pod terminates.
   replicas: 1
   strategy:
     type: Recreate
@@ -74,6 +80,10 @@ spec:
             - name: api-auth
               mountPath: /var/run/argus-auth
               readOnly: true
+            {{- if .Values.store.enabled }}
+            - name: data
+              mountPath: /data
+            {{- end }}
             {{- if .Values.tls.enabled }}
             - name: tls
               mountPath: /var/run/argus-tls
@@ -117,6 +127,11 @@ spec:
             items:
               - key: {{ .Values.accessControl.secretKey | quote }}
                 path: token
+        {{- if .Values.store.enabled }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "argus.storeClaim" . | quote }}
+        {{- end }}
         {{- if .Values.tls.enabled }}
         - name: tls
           secret:
@@ -150,7 +165,7 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with $tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
