@@ -165,6 +165,9 @@ corresponding default list. The chart projects each group to
 startup. Argus exposes `/v1/probes/<group>` and `/v1/probes/<group>/<item>`.
 Each item evaluates its own incident policy, and SQLite retains every attempt.
 
+- Literal HTTP header values are stored in Git and must never contain real
+  credentials. A probe can send a literal `Cookie` alongside `auth`. Literal
+  `Authorization` is allowed only without `auth`.
 - Set `probes.identities.<name>.existingSecret` for a client certificate. The
   Secret keys default to `tls.crt` and `tls.key`.
 - Set `probes.oauth2.<name>.existingSecret`, `tokenURL` and `allowedURLs` for an

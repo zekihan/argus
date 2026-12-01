@@ -2400,10 +2400,6 @@
             "oauth2": {
               "$ref": "#/definitions/alertGate"
             },
-            "bearerFile": {
-              "type": "string",
-              "pattern": "^/[^\\x00]+$"
-            },
             "serviceAccount": {
               "enum": [
                 true

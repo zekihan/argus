@@ -103,7 +103,6 @@ type ProbeItem struct {
 
 type ProbeAuth struct {
 	OAuth2         string `json:"oauth2,omitempty"`
-	BearerFile     string `json:"bearerFile,omitempty"`
 	ServiceAccount bool   `json:"serviceAccount,omitempty"`
 }
 
@@ -786,13 +785,6 @@ func (r probeResources) auth(auth *ProbeAuth, cfg *probe.HTTPConfig) error {
 		if cfg.OAuth2 == nil {
 			return errors.New("unknown probe OAuth client")
 		}
-	}
-	if auth.BearerFile != "" {
-		modes++
-		if !upstreamFile(auth.BearerFile) {
-			return errors.New("invalid probe bearer file path")
-		}
-		cfg.BearerFile = auth.BearerFile
 	}
 	if auth.ServiceAccount {
 		modes++

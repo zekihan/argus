@@ -228,7 +228,9 @@ expectation) is `n/a`.
     chain in the mapping file, and the constraints include every hop's path. (`qbittorrent/`,
     `goaccess/` and `rustfs/console/` are likely to redirect.) A redirect to another origin fails
     `status` as `redirect_off_origin`.
-- `headers` are literal; secret values come only from `auth`.
+- `headers` values are literal, stored in Git and must never contain real credentials. A probe
+  can send a literal `Cookie` alongside `auth`. Literal `Authorization` is allowed only without
+  `auth`. `Host`, `Content-Length`, `Transfer-Encoding` and `Proxy-Authorization` are reserved.
 - `identity` names a client certificate from `probes.identities` (`allowed`, `canary`) or `none`.
   Certificate files are re-read when they change, as the server certificate already is.
 - `auth` is one of:
@@ -236,7 +238,6 @@ expectation) is `n/a`.
     The client lists the exact URLs it may send tokens to (the four machine-probe URLs), and a
     probe with another URL fails at load. The token is cached until 60 s before `expires_in` and
     dropped on any 401 from a target and whenever the secret file changes.
-  - `bearerFile`;
   - `serviceAccount: true`, for the Kubernetes API probes only (*Kubernetes API servers*).
 - TLS verifies against the system roots plus an optional `caFile`, with an optional `serverName`.
   There is no option to skip verification.

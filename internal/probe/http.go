@@ -38,7 +38,6 @@ type HTTPConfig struct {
 	ConnectTo          string
 	Identity           *IdentityFiles
 	OAuth2             *OAuth2Client
-	BearerFile         string
 	ServiceAccount     *ServiceAccountConfig
 	Status             []int
 	Body               []BodyAssertion
@@ -49,14 +48,12 @@ type HTTPConfig struct {
 }
 
 type httpProbe struct {
-	config     HTTPConfig
-	url        *url.URL
-	body       []bodyAssertion
-	resolver   Resolver
-	dialer     Dialer
-	target     *tcpProbe
-	bearerFile string
-	privateCA  bool
+	config   HTTPConfig
+	url      *url.URL
+	body     []bodyAssertion
+	resolver Resolver
+	dialer   Dialer
+	target   *tcpProbe
 }
 
 func NewHTTP(config HTTPConfig, resolver Resolver, dialer Dialer) (Probe, error) {
@@ -95,7 +92,10 @@ func normalizeHTTP(config HTTPConfig) (HTTPConfig, error) {
 	if err := validateHTTPExpectations(config); err != nil {
 		return HTTPConfig{}, err
 	}
-	headers, err := validatedHeaders(config.Headers)
+	headers, err := validatedHeaders(
+		config.Headers,
+		config.OAuth2 != nil || config.ServiceAccount != nil,
+	)
 	if err != nil {
 		return HTTPConfig{}, err
 	}
@@ -117,13 +117,9 @@ func validateHTTPExpectations(config HTTPConfig) error {
 }
 
 func validateHTTPAuth(config HTTPConfig) error {
-	authModes := 0
-	for _, enabled := range []bool{config.OAuth2 != nil, config.BearerFile != "", config.ServiceAccount != nil} {
-		if enabled {
-			authModes++
-		}
-	}
-	if authModes > 1 || authModes > 0 && config.Redirects == follow {
+	hasAuth := config.OAuth2 != nil || config.ServiceAccount != nil
+	if config.OAuth2 != nil && config.ServiceAccount != nil ||
+		hasAuth && config.Redirects == follow {
 		return errors.New("invalid HTTP authentication or redirects")
 	}
 	if config.OAuth2 != nil && !config.OAuth2.allows(config.URL) {
@@ -134,10 +130,10 @@ func validateHTTPAuth(config HTTPConfig) error {
 	}
 	// A bearer token is bound to its URL's host: a different verified name would
 	// hand it to any server that proves that name.
-	if authModes != 0 && config.ServerName != "" && !sameHost(config.URL, config.ServerName) {
+	if hasAuth && config.ServerName != "" && !sameHost(config.URL, config.ServerName) {
 		return errors.New("authenticated probes can't override the server name")
 	}
-	return validateHTTPTrust(config, authModes != 0)
+	return validateHTTPTrust(config, hasAuth)
 }
 
 func validateHTTPTrust(config HTTPConfig, hasAuth bool) error {
@@ -158,14 +154,16 @@ func sameHost(rawURL, name string) bool {
 	return err == nil && strings.EqualFold(u.Hostname(), name)
 }
 
-func validatedHeaders(headers http.Header) (http.Header, error) {
+func validatedHeaders(headers http.Header, hasAuth bool) (http.Header, error) {
 	out := make(http.Header, len(headers))
 	for key, values := range headers {
 		field := textproto.CanonicalMIMEHeaderKey(key)
 		switch field {
-		case "Authorization",
-			"Proxy-Authorization",
-			"Cookie",
+		case "Authorization":
+			if hasAuth {
+				return nil, errors.New("HTTP Authorization header conflicts with auth")
+			}
+		case "Proxy-Authorization",
 			"Host",
 			"Content-Length",
 			"Transfer-Encoding":
@@ -213,7 +211,7 @@ func headerValue(value string) bool {
 }
 
 func newHTTPProbe(config HTTPConfig, resolver Resolver, dialer Dialer) (*httpProbe, error) {
-	bearer := config.BearerFile != "" || config.OAuth2 != nil || config.ServiceAccount != nil
+	bearer := config.OAuth2 != nil || config.ServiceAccount != nil
 	requiresTLS := bearer || config.Identity != nil || config.ClientCertRequired ||
 		config.CAFile != "" || config.ServerName != "" || config.CertMinDays > 0
 	u, err := httpURL(config.URL, requiresTLS)
@@ -225,15 +223,15 @@ func newHTTPProbe(config HTTPConfig, resolver Resolver, dialer Dialer) (*httpPro
 		return nil, err
 	}
 	address := urlAddress(u)
-	bearerFile := config.BearerFile
-	privateCA := config.ServiceAccount != nil
-	if privateCA {
+	if config.ServiceAccount != nil {
 		match, err := serviceAccountTarget(u, *config.ServiceAccount)
 		if err != nil {
 			return nil, err
 		}
 		address, config.ServerName = match.Dial, match.SAN
-		config.CAFile, bearerFile = config.ServiceAccount.CAFile, config.ServiceAccount.TokenFile
+		account := *config.ServiceAccount
+		config.ServiceAccount = &account
+		config.CAFile = account.CAFile
 	}
 	target, err := networkTarget(address, config.IPFamily, config.ConnectTo, resolver, dialer)
 	if err != nil {
@@ -250,8 +248,6 @@ func newHTTPProbe(config HTTPConfig, resolver Resolver, dialer Dialer) (*httpPro
 		target.resolver,
 		target.dialer,
 		target,
-		bearerFile,
-		privateCA,
 	}, nil
 }
 
@@ -320,10 +316,10 @@ func (p *httpProbe) credentials(ctx context.Context, attempt Attempt) (string, s
 	if p.config.OAuth2 != nil {
 		return p.config.OAuth2.token(ctx, attempt, p.config.URL)
 	}
-	if p.bearerFile == "" {
+	if p.config.ServiceAccount == nil {
 		return "", ""
 	}
-	token, err := readCredential(p.bearerFile)
+	token, err := readCredential(p.config.ServiceAccount.TokenFile)
 	if err != nil || !validBearer(token) {
 		return "", "credentials_unavailable"
 	}
@@ -432,7 +428,7 @@ func (p *httpProbe) roundTrip(
 		_ = conn.Close()
 	}
 	if req.URL.Scheme == schemeHTTPS {
-		trust, err := tlsTrust(opts, identity, p.privateCA)
+		trust, err := tlsTrust(opts, identity, p.config.ServiceAccount != nil)
 		if err != nil {
 			values[dimTLS] = "ca_unavailable"
 			closeConn()
@@ -508,7 +504,8 @@ func (p *httpProbe) finishHop(
 }
 
 func (p *httpProbe) canRedirect() bool {
-	return p.config.Redirects != noRedirect && p.config.OAuth2 == nil && p.bearerFile == ""
+	return p.config.Redirects != noRedirect && p.config.OAuth2 == nil &&
+		p.config.ServiceAccount == nil
 }
 
 func redirectStatus(status int) bool {

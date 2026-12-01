@@ -126,6 +126,7 @@ func TestInvalidProbeGroups(t *testing.T) {
 		{"duplicate field", `{"name":"a","Name":"b","kind":"tcp","address":"test:80"}`, "duplicate"},
 		{"unknown field", `{"name":"a","kind":"tcp","address":"test:80","invalidOption":true}`, "unknown field"},
 		{"irrelevant option", `{"name":"a","kind":"tcp","address":"test:80","url":"https://example.org/"}`, "unsupported"},
+		{"unbound bearer file", `{"name":"a","kind":"http","url":"https://example.org/","auth":{"bearerFile":"/var/run/token"}}`, "unknown field"},
 		{"unknown assertion", `{"name":"a","kind":"http","url":"http://test","expect":{"body":[{"pat":"status","exists":true}]}}`, "unknown field"},
 		{"null field", `{"name":"a","kind":"tcp","address":"test:80","ipFamily":null}`, "cannot be null"},
 		{"invalid resolver", `{"name":"a","kind":"tcp","address":"test:80","resolver":"any"}`, "resolver"},

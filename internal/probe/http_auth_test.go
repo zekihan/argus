@@ -337,24 +337,24 @@ func TestAuthenticatedProbeCannotOverrideServerName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, config := range map[string]HTTPConfig{
-		"bearer": {
-			URL: "https://allowed.example/target", BearerFile: "/token",
-			Redirects: "none", ServerName: "other.example",
-		},
-		"oauth2": {
-			URL: "https://allowed.example/target", Redirects: "none",
-			ServerName: "other.example", OAuth2: oauth,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := NewHTTP(config, nil, nil); err == nil {
-				t.Fatal("a token could reach a server proving another name")
-			}
-			config.ServerName = "ALLOWED.example"
-			if _, err := NewHTTP(config, nil, nil); err != nil {
-				t.Fatal("the URL's own host was rejected:", err)
-			}
-		})
+	cfg := HTTPConfig{
+		URL: "https://allowed.example/target", Redirects: "none",
+		ServerName: "other.example", OAuth2: oauth,
+	}
+	if _, err := NewHTTP(cfg, nil, nil); err == nil {
+		t.Fatal("a token could reach a server proving another name")
+	}
+	cfg.ServerName = "ALLOWED.example"
+	if _, err := NewHTTP(cfg, nil, nil); err != nil {
+		t.Fatal("the URL's own host was rejected:", err)
+	}
+	cfg.Headers = http.Header{"authorization": {"Bearer fixture-invalid"}}
+	if _, err := NewHTTP(cfg, nil, nil); err == nil {
+		t.Fatal("accepted a literal authorization header with OAuth")
+	}
+	cfg.Headers = nil
+	cfg.Redirects = follow
+	if _, err := NewHTTP(cfg, nil, nil); err == nil {
+		t.Fatal("explicit authenticated redirect was allowed")
 	}
 }
