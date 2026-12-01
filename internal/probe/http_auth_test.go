@@ -330,7 +330,7 @@ func TestIdentityRotationAndRedirectBoundary(t *testing.T) {
 }
 
 func TestAuthenticatedProbeCannotOverrideServerName(t *testing.T) {
-	oauth, err := NewOAuth2Client(OAuth2Config{
+	oauth, err := NewOAuth2Client(OAuth2Config{ //nolint:gosec // Paths, not credentials.
 		TokenURL: "https://auth.example/token", ClientIDFile: "/id",
 		ClientSecretFile: "/secret", AllowedURLs: []string{"https://allowed.example/target"},
 	})

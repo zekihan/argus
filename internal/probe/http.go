@@ -131,6 +131,11 @@ func validateHTTPAuth(config HTTPConfig) error {
 	if config.Identity != nil && (config.Identity.CertFile == "" || config.Identity.KeyFile == "") {
 		return errors.New("client identity requires certificate and key files")
 	}
+	// A bearer token is bound to its URL's host: a different verified name would
+	// hand it to any server that proves that name.
+	if authModes != 0 && config.ServerName != "" && !sameHost(config.URL, config.ServerName) {
+		return errors.New("authenticated probes can't override the server name")
+	}
 	return validateHTTPTrust(config, authModes != 0)
 }
 
@@ -138,11 +143,6 @@ func validateHTTPTrust(config HTTPConfig, hasAuth bool) error {
 	if config.ServiceAccount != nil && (config.Identity != nil || config.ConnectTo != "" ||
 		config.ServerName != "" || config.CAFile != "" || config.Method != http.MethodGet) {
 		return errors.New("invalid service-account TLS or method override")
-	}
-	// A bearer token is bound to its URL's host: a different verified name would
-	// hand it to any server that proves that name.
-	if hasAuth && config.ServerName != "" && !sameHost(config.URL, config.ServerName) {
-		return errors.New("authenticated probes can't override the server name")
 	}
 	if config.ClientCertRequired &&
 		(config.Identity != nil || hasAuth || config.Redirects == follow ||
