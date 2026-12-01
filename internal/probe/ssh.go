@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"slices"
 	"strings"
 
@@ -39,9 +40,12 @@ func NewSSH(config SSHConfig, resolver Resolver, dialer Dialer) (Probe, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := loadKnownHosts(config.KnownHostsFile); err != nil {
+		return nil, err
+	}
 	return func(ctx context.Context, attempt Attempt) map[string]string {
 		values := dimensions(dimResolve, dimConnect, dimHostKey, dimLatency)
-		known, err := knownhosts.New(config.KnownHostsFile)
+		known, err := loadKnownHosts(config.KnownHostsFile)
 		if err != nil {
 			values[dimHostKey] = "known_hosts_unavailable"
 			return values
@@ -57,6 +61,18 @@ func NewSSH(config SSHConfig, resolver Resolver, dialer Dialer) (Probe, error) {
 		}
 		return values
 	}, nil
+}
+
+func loadKnownHosts(file string) (ssh.HostKeyCallback, error) {
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, errors.New("SSH known_hosts must be a nonempty regular file")
+	}
+	known, err := knownhosts.New(file)
+	if err != nil {
+		return nil, errors.New("SSH known_hosts cannot be read or parsed")
+	}
+	return known, nil
 }
 
 func sshKeyExchange(

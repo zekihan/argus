@@ -180,7 +180,9 @@ Each item evaluates its own incident policy, and SQLite retains every attempt.
   HTTPS trust. Reference `/etc/argus/probe-ca/ca.crt` from the probe's
   `caFile`.
 - For an SSH probe, put its reviewed key in `ssh.knownHosts`. The probe uses
-  the mounted file at `/config/known_hosts` by default.
+  the mounted file at `/config/known_hosts` by default. The chart requires
+  `ssh.knownHosts` for probes using that path, and `serve -check-config` verifies
+  each SSH probe's known_hosts file can be parsed.
 
 With NetworkPolicy enabled, put each destination and port pair into
 `networkPolicy.probeEgress` as a Kubernetes egress rule containing `to` and

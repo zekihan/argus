@@ -342,6 +342,40 @@ class ChartTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "misspelled"):
             render_values(values)
 
+    def test_ssh_probe_known_hosts(self):
+        values = {"probes": {"groups": {"ssh": {
+            "defaults": {"kind": "ssh"},
+            "items": [{"name": "bastion", "address": "192.0.2.10:22"}],
+        }}}}
+        group = values["probes"]["groups"]["ssh"]
+        item = group["items"][0]
+        with self.assertRaisesRegex(AssertionError, "ssh.knownHosts"):
+            render_values(values)
+
+        group["defaults"]["knownHostsFile"] = "/etc/ssh/known_hosts"
+        self.assertNotIn("known_hosts", config_data(render_values(values)))
+        item["knownHostsFile"] = "/config/known_hosts"
+        with self.assertRaisesRegex(AssertionError, "ssh.knownHosts"):
+            render_values(values)
+
+        pin = "192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        values["ssh"] = {"knownHosts": pin}
+        self.assertEqual(config_data(render_values(values))["known_hosts"].strip(), pin)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pins = Path(tmp) / "known_hosts"
+            item["knownHostsFile"] = str(pins)
+            docs = render_values(values)
+            config, data = config_of(docs), config_data(docs)
+            with self.assertRaisesRegex(AssertionError, "SSH known_hosts"):
+                check_config(config, data)
+            for content in ("", "not a valid host key"):
+                pins.write_text(content)
+                with self.assertRaisesRegex(AssertionError, "SSH known_hosts"):
+                    check_config(config, data)
+            pins.write_text(pin + "\n")
+            check_config(config, data)
+
     def test_status_listeners_get_separate_services_and_ingress(self):
         docs = render(values=FULL_CONFIG)
         values = yaml.safe_load(FULL_CONFIG.read_text())
