@@ -47,7 +47,7 @@ func (e *Engine) checkCredentials() {
 	if code == telegram.OK && d.tests.fingerprint != fingerprint {
 		d.tests.fingerprint = fingerprint
 		d.nextTry, d.attempts = time.Time{}, 0
-		d.health.chat = telegram.Observation{}
+		d.health.chat, d.health.chatOK = telegram.Observation{}, time.Time{}
 		d.health.chatRejected = false
 		select {
 		case d.chatWake <- struct{}{}:

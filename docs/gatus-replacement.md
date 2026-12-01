@@ -697,7 +697,10 @@ for `stale`.
     from sending messages. A private chat has no membership to check; there, a user who blocked the
     bot shows up as a `403` on a real send, which the weekly message guarantees within 8 days.
     `getMe` would succeed even after the bot was removed from the chat, and `getChat` alone doesn't
-    prove permission to post.
+    prove permission to post. A transient failure (`timeout`, `unavailable`, `rate_limited`) keeps
+    `notifier_chat` green while the last successful check is at most 11 minutes old, so one missed
+    check never takes `/watchdog` down; a rejected token or chat fails at once. Every failed check
+    is logged at WARN with its code.
   - **Token:** an authentication failure on any call.
 
   The notifier reports `notifier` and `notifier_chat` in `/v1/checks`, `argus_notifier_healthy`
