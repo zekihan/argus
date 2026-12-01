@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -32,7 +33,7 @@ func (r *Runner) record(
 	ctx context.Context, e *entry, previous, current []result.Collection,
 	start, end time.Time, status string, timers *store.Timers,
 ) {
-	if r.store == nil || ctx.Err() != nil {
+	if (r.store == nil && r.sampleSink == nil) || ctx.Err() != nil {
 		return
 	}
 	batch := store.Batch{
@@ -52,6 +53,15 @@ func (r *Runner) record(
 			}
 		}
 		appendSamples(&batch, attempt, described, c, collectionStatus)
+		if r.sampleSink != nil && !described.Singleton {
+			appendSummary(&batch, attempt, described.Route, c, collectionStatus)
+		}
+	}
+	if r.sampleSink != nil {
+		r.sampleSink(ctx, batch)
+	}
+	if r.store == nil {
+		return
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
@@ -68,8 +78,7 @@ func appendSamples(
 ) {
 	sample.Collection = described.Route
 	if described.Singleton {
-		sample.Failures = failures(collected.Results, status, nil)
-		sample.Healthy = len(sample.Failures) == 0
+		setSampleResults(&sample, collected.Results, status, nil)
 		batch.Samples = append(batch.Samples, sample)
 		return
 	}
@@ -89,18 +98,41 @@ func appendSamples(
 		}
 		sample.Item = name
 		item = item.Refined(sample.EndedAt)
-		sample.Failures = failures(item.Results, itemStatus, item.DetailDimensions)
+		setSampleResults(&sample, item.Results, itemStatus, item.DetailDimensions)
 		sample.Latency = nil
 		if itemStatus == result.OK {
 			sample.Latency = item.Latency
 		}
-		sample.Healthy = len(sample.Failures) == 0
 		batch.Samples = append(batch.Samples, sample)
 		inventory = append(inventory, name)
 	}
 	if status == result.OK {
 		batch.Inventory[described.Route] = inventory
 	}
+}
+
+func appendSummary(
+	batch *store.Batch, sample store.Sample, route string, c result.Collection, status string,
+) {
+	sample.Collection = route
+	setSampleResults(&sample, c.Results, status, nil)
+	batch.Summaries = append(batch.Summaries, sample)
+}
+
+func setSampleResults(
+	sample *store.Sample, results map[string]string, status string, detailDimensions []string,
+) {
+	sample.Failures = failures(results, status, detailDimensions)
+	sample.Healthy = len(sample.Failures) == 0
+	sample.Dimensions = map[string]string{"collection": status}
+	if status == result.OK {
+		for dimension, value := range results {
+			if result.Healthy(value) {
+				sample.Dimensions[dimension] = value
+			}
+		}
+	}
+	maps.Copy(sample.Dimensions, sample.Failures)
 }
 
 func failures(
