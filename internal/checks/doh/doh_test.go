@@ -15,12 +15,13 @@ import (
 
 	"github.com/zekihan/argus/internal/checks/checktest"
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/dnsmsg"
 	"github.com/zekihan/argus/internal/result"
 )
 
 // noerror is a recorded NOERROR reply for one.one.one.one A with answer 1.1.1.1.
 func noerror() []byte {
-	b := question("one.one.one.one")
+	b := dnsmsg.Query(0, dnsmsg.A, "one.one.one.one")
 	b[2] = 0x81
 	b[3] = 0x80
 	binary.BigEndian.PutUint16(b[6:8], 1)
@@ -252,7 +253,7 @@ func TestReadNameRejectsMalformedCompression(t *testing.T) {
 					message = append(message, bytes.Repeat([]byte{'a'}, 63)...)
 				}
 			}
-			if _, _, ok := readName(message, 0); ok {
+			if _, _, ok := dnsmsg.ReadName(message, 0); ok {
 				t.Fatal("malformed name accepted")
 			}
 		})
@@ -289,7 +290,7 @@ func TestProbeDetectsResolverFailureAfterSuccess(t *testing.T) {
 			if err != nil {
 				return
 			}
-			_, off, ok := readName(packet[:n], 12)
+			_, off, ok := dnsmsg.ReadName(packet[:n], 12)
 			if !ok || off+4 > n {
 				t.Error("invalid resolver question")
 				continue

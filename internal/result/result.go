@@ -118,6 +118,13 @@ const maxNameLength = 253
 // outside a conservative set are replaced and the value is capped.
 func Name(s string) Param { return Param{SafeName(s)} }
 
+var jsonPathUnsafe = regexp.MustCompile(`[^A-Za-z0-9._@\[\]-]`)
+
+// JSONPath formats a configured probe assertion path, including array indices.
+func JSONPath(path string) Param {
+	return Param{jsonPathUnsafe.ReplaceAllString(path[:min(len(path), maxNameLength)], "_")}
+}
+
 // SafeName sanitizes an identifier for use in results and values.
 func SafeName(s string) string { return safeName(s, maxNameLength) }
 
