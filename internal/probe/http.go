@@ -442,7 +442,9 @@ func (p *httpProbe) roundTrip(
 		}
 	}
 	transport := singleConnection(wire)
+	start := attempt.now()
 	resp, err := transport.RoundTrip(req)
+	attempt.recordPhase(phaseResponse, start)
 	if err != nil {
 		values[dimStatus] = failureCode(ctx, err, "request_failed")
 		closeConn()
@@ -493,7 +495,9 @@ func (p *httpProbe) finishHop(
 		values[dimAuth] = result.OK
 	}
 	if len(p.body) != 0 {
+		start := attempt.now()
 		body, code := readBody(ctx, resp.Body)
+		attempt.recordPhase(phaseResponse, start)
 		if code == result.OK {
 			code = checkBody(body, p.body, p.config.NonJSON == "allow", attempt.now())
 		}

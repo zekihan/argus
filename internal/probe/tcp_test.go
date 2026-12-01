@@ -130,8 +130,17 @@ func TestTCPLoopback(t *testing.T) {
 			want := tcpDimensions()
 			want[dimConnect], want[dimReply] = result.OK, tt.wantReply
 			for range 2 {
-				if got := evaluateTCP(t, check); !maps.Equal(got, want) {
+				attempt := Attempt{StartedAt: time.Now(), details: &Details{}}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				got := check(ctx, attempt)
+				cancel()
+				if !maps.Equal(got, want) {
 					t.Fatalf("results %v, want %v", got, want)
+				}
+				timings := attempt.details.Timings
+				if timings.ConnectMS == nil ||
+					(timings.ResponseMS == nil) != (tt.wantReply == result.NA) {
+					t.Fatalf("TCP timings: %+v", timings)
 				}
 				select {
 				case err := <-server:

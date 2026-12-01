@@ -181,11 +181,26 @@ func assertHealthyPipelineHistory(
 	t.Helper()
 	rows, err := db.History(ctx, store.ItemKey{Collection: pipelineGroup, Item: "delivery"}, nil, 5)
 	if err != nil || len(rows) < 2 || !rows[0].Healthy || !rows[1].Healthy ||
-		rows[0].Latency == nil {
+		rows[0].Latency == nil || rows[0].Timings.ConnectMS == nil || rows[0].Timings.ResponseMS == nil {
 		t.Fatalf("probe history: %#v, %v", rows, err)
 	}
+	assertPipelineTimings(t, r)
 	if code, body := r.Lookup(pipelineGroup, time.Now()); code != http.StatusOK {
 		t.Fatalf("healthy group returned %d: %+v", code, body)
+	}
+}
+
+func assertPipelineTimings(t *testing.T, r *runner.Runner) {
+	t.Helper()
+	code, body := r.Lookup(deliveryItem, time.Now())
+	envelope, ok := body.(result.Envelope)
+	if !ok || code != http.StatusOK {
+		t.Fatalf("probe result: %d %+v", code, body)
+	}
+	timings, ok := envelope.Values["timings"].(result.PhaseTimings)
+	if !ok || timings.ConnectMS == nil || timings.ResponseMS == nil ||
+		timings.ResolveMS != nil || timings.TLSMS != nil {
+		t.Fatalf("HTTP timings for a literal address: %+v", timings)
 	}
 }
 

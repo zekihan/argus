@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -109,9 +110,15 @@ func handshake(
 	values map[string]string,
 ) (*tls.Conn, error) {
 	client := tls.Client(conn, config)
+	start := attempt.now()
 	err := client.HandshakeContext(ctx)
+	attempt.recordPhase(phaseTLS, start)
 	if err != nil {
-		values[dimTLS] = failureCode(ctx, err, handshakeFailed)
+		fallback := handshakeFailed
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			fallback = "reset"
+		}
+		values[dimTLS] = failureCode(ctx, err, fallback)
 		if _, invalid := errors.AsType[*tls.CertificateVerificationError](err); invalid {
 			values[dimCertificate] = "invalid_certificate"
 		}

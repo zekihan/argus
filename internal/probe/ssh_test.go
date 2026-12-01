@@ -89,11 +89,17 @@ func TestSSHProbe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			attempt := Attempt{StartedAt: time.Now(), details: &Details{}}
 			expectDimensions(
 				t,
-				executeProbe(t, p),
+				p(t.Context(), attempt),
 				map[string]string{dimHostKey: tc.want, dimLatency: result.NA},
 			)
+			timings := attempt.details.Timings
+			if timings.ConnectMS == nil || timings.ResponseMS == nil ||
+				timings.ResolveMS != nil || timings.TLSMS != nil {
+				t.Fatalf("SSH timings: %+v", timings)
+			}
 		})
 	}
 	file := writeProbeFile(t, "known_hosts", []byte(portPin+"\n"))

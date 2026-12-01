@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"time"
+
+	"github.com/zekihan/argus/internal/result"
 )
 
 const MaxPageRows = 500
@@ -21,6 +23,7 @@ type SampleRow struct {
 	Healthy   bool
 	Failures  map[string]string
 	Latency   *time.Duration
+	Timings   result.PhaseTimings
 }
 
 type Rollup struct {
@@ -64,7 +67,7 @@ func (s *Store) History(
 func (s *Store) HistorySince(
 	ctx context.Context, key ItemKey, since time.Time, before *SampleCursor, limit int,
 ) ([]SampleRow, error) {
-	query := `SELECT id, started_at, ended_at, healthy, failures, latency_ns FROM samples
+	query := `SELECT id, started_at, ended_at, healthy, failures, latency_ns, timings FROM samples
 		WHERE collection = ? AND item = ?`
 	args := []any{key.Collection, key.Item}
 	if !since.IsZero() {
@@ -83,9 +86,13 @@ func scanSample(rows *sql.Rows) (SampleRow, error) {
 	var row SampleRow
 	var start, end int64
 	var failures string
-	err := rows.Scan(&row.ID, &start, &end, &row.Healthy, &failures, &row.Latency)
+	var timings sql.NullString
+	err := rows.Scan(&row.ID, &start, &end, &row.Healthy, &failures, &row.Latency, &timings)
 	if err == nil {
 		err = json.Unmarshal([]byte(failures), &row.Failures)
+	}
+	if err == nil && timings.Valid {
+		err = json.Unmarshal([]byte(timings.String), &row.Timings)
 	}
 	row.StartedAt, row.EndedAt = fromNS(start), fromNS(end)
 	return row, err

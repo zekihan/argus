@@ -55,7 +55,9 @@ func NewSSH(config SSHConfig, resolver Resolver, dialer Dialer) (Probe, error) {
 			return values
 		}
 		defer func() { _ = conn.Close() }()
+		start := attempt.now()
 		values[dimHostKey] = sshKeyExchange(ctx, conn, address, known)
+		attempt.recordPhase(phaseResponse, start)
 		if values[dimHostKey] == result.OK {
 			latency(attempt, config.MaxLatencyMs, values)
 		}

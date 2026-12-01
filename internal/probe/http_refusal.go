@@ -66,7 +66,9 @@ func (p *httpProbe) refusal(ctx context.Context, attempt Attempt, values map[str
 		return &tls.Certificate{}, nil
 	}
 	client := tls.Client(conn, trust)
+	start := attempt.now()
 	err = client.HandshakeContext(ctx)
+	attempt.recordPhase(phaseTLS, start)
 	if err != nil {
 		values[dimTLS] = evidence.finish(ctx, err, tls.VersionTLS12)
 		if _, invalid := errors.AsType[*tls.CertificateVerificationError](err); invalid {
@@ -75,7 +77,9 @@ func (p *httpProbe) refusal(ctx context.Context, attempt Attempt, values map[str
 	} else if !evidence.requested {
 		values[dimTLS] = "no_certificate_request"
 	} else {
+		start := attempt.now()
 		values[dimTLS] = p.readRefusal(ctx, client, evidence)
+		attempt.recordPhase(phaseResponse, start)
 	}
 	if !expiry.IsZero() {
 		certificate(expiry, attempt, opts.CertMinDays, values)

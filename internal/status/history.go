@@ -114,11 +114,12 @@ type History struct {
 }
 
 type Sample struct {
-	StartedAt time.Time         `json:"startedAt"`
-	EndedAt   time.Time         `json:"endedAt"`
-	Healthy   bool              `json:"healthy"`
-	Failures  map[string]string `json:"failures,omitempty"`
-	LatencyMS *float64          `json:"latencyMs"`
+	StartedAt time.Time           `json:"startedAt"`
+	EndedAt   time.Time           `json:"endedAt"`
+	Healthy   bool                `json:"healthy"`
+	Failures  map[string]string   `json:"failures,omitempty"`
+	LatencyMS *float64            `json:"latencyMs"`
+	Timings   result.PhaseTimings `json:"timings,omitzero"`
 }
 
 func (s *Source) History(
@@ -150,7 +151,8 @@ func (s *Source) History(
 			row.Failures[name] = result.ReasonCode(reason)
 		}
 		out.Samples = append(out.Samples, Sample{
-			row.StartedAt, row.EndedAt, row.Healthy, row.Failures, milliseconds(row.Latency),
+			StartedAt: row.StartedAt, EndedAt: row.EndedAt, Healthy: row.Healthy,
+			Failures: row.Failures, LatencyMS: milliseconds(row.Latency), Timings: row.Timings,
 		})
 	}
 	return out, found || len(rows) > 0, nil

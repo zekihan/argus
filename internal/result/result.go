@@ -152,6 +152,14 @@ func ProbeText(s string, limit int) string {
 	return strings.TrimSpace(b.String())
 }
 
+// PhaseTimings holds elapsed milliseconds for the network phases a probe reached.
+type PhaseTimings struct {
+	ResolveMS  *float64 `json:"resolveMs,omitempty"`
+	ConnectMS  *float64 `json:"connectMs,omitempty"`
+	TLSMS      *float64 `json:"tlsMs,omitempty"`
+	ResponseMS *float64 `json:"responseMs,omitempty"`
+}
+
 // Item is one checked object: a result per dimension plus raw values.
 type Item struct {
 	Target  string            `json:"Target"`
@@ -161,6 +169,7 @@ type Item struct {
 	// failure code for these dimensions.
 	DetailDimensions []string       `json:"-"`
 	Latency          *time.Duration `json:"-"`
+	Timings          PhaseTimings   `json:"-"`
 	// Refine, when set, re-derives time-dependent results at response time.
 	Refine func(now time.Time, item *Item) `json:"-"`
 }

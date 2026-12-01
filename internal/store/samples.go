@@ -21,6 +21,7 @@ type Sample struct {
 	// Dimensions carries completed result codes for the alert evaluator and metrics.
 	Dimensions map[string]string
 	Latency    *time.Duration
+	Timings    result.PhaseTimings
 	// ValidFor bounds the time credited to this verdict before the next sample.
 	ValidFor time.Duration
 	// EveryAttempt retains identical samples as well as changes, for probes.
@@ -141,10 +142,18 @@ func validateSample(sample Sample) error {
 }
 
 func insertSample(ctx context.Context, tx *sql.Tx, sample Sample, failures string) error {
+	var timings *string
+	if sample.Timings != (result.PhaseTimings{}) {
+		data, err := json.Marshal(sample.Timings)
+		if err != nil {
+			return err
+		}
+		timings = new(string(data))
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO samples
-		(collection, item, started_at, ended_at, healthy, failures, latency_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, sample.Collection, sample.Item, sample.StartedAt.UnixNano(),
-		sample.EndedAt.UnixNano(), sample.Healthy, failures, sample.Latency,
+		(collection, item, started_at, ended_at, healthy, failures, latency_ns, timings)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, sample.Collection, sample.Item, sample.StartedAt.UnixNano(),
+		sample.EndedAt.UnixNano(), sample.Healthy, failures, sample.Latency, timings,
 	)
 	return err
 }
