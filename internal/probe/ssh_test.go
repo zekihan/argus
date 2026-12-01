@@ -4,7 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"
-	"path/filepath"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -78,7 +78,6 @@ func TestSSHProbe(t *testing.T) {
 		{"missing-port", otherAuthority, "host_key_unknown"},
 		{"wrong-key", knownhosts.Line([]string{knownhosts.Normalize(authority)}, other.PublicKey()), "host_key_mismatch"},
 		{"revoked", portPin + "\n@revoked " + portPin, "host_key_revoked"},
-		{"bad-file", "ssh-fixture-private-input", "known_hosts_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := writeProbeFile(t, "known_hosts", []byte(tc.pins+"\n"))
@@ -97,12 +96,22 @@ func TestSSHProbe(t *testing.T) {
 			)
 		})
 	}
-	p, err := NewSSH(SSHConfig{
-		Address:        authority,
-		ConnectTo:      hostIP,
-		KnownHostsFile: filepath.Join(t.TempDir(), "missing"),
-	}, nil, nil)
+	file := writeProbeFile(t, "known_hosts", []byte(portPin+"\n"))
+	p, err := NewSSH(
+		SSHConfig{Address: authority, ConnectTo: hostIP, KnownHostsFile: file},
+		nil,
+		nil,
+	)
 	if err != nil {
+		t.Fatal(err)
+	}
+	replaceProbeFile(t, file, []byte("ssh-fixture-private-input"))
+	expectDimensions(
+		t,
+		executeProbe(t, p),
+		map[string]string{dimHostKey: "known_hosts_unavailable"},
+	)
+	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
 	expectDimensions(
@@ -142,8 +151,10 @@ func TestSSHHandshakeFailureIsSanitized(t *testing.T) {
 		_ = listener.Close()
 		<-done
 	})
+	address := listener.Addr().String()
+	pins := knownhosts.Line([]string{knownhosts.Normalize(address)}, testSSHSigner(t).PublicKey())
 	p, err := NewSSH(SSHConfig{
-		Address: listener.Addr().String(), KnownHostsFile: writeProbeFile(t, "known_hosts", nil),
+		Address: address, KnownHostsFile: writeProbeFile(t, "known_hosts", []byte(pins+"\n")),
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

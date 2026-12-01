@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -81,15 +83,17 @@ type entry struct {
 }
 
 type Runner struct {
-	logger      *slog.Logger
-	version     string
-	api         HealthSource
-	apiMaxAge   time.Duration
-	entries     []*entry
-	reg         *metrics.Registry
-	store       *store.Store
-	sampleSink  func(context.Context, store.Batch)
-	alertStatus func(time.Time, map[string]string, map[string]any) []string
+	logger         *slog.Logger
+	version        string
+	api            HealthSource
+	apiMaxAge      time.Duration
+	entries        []*entry
+	scheduled      map[string]*scheduledCollection
+	scheduledSince time.Time
+	reg            *metrics.Registry
+	store          *store.Store
+	sampleSink     func(context.Context, store.Batch)
+	alertStatus    func(time.Time, map[string]string, map[string]any) []string
 
 	prober        Prober
 	probeInterval time.Duration
@@ -216,7 +220,7 @@ func (r *Runner) Lookup(path string, now time.Time) (int, any) {
 			return code, body
 		}
 	}
-	return http.StatusNotFound, map[string]string{"reason": "unknown route"}
+	return r.lookupScheduled(path, now)
 }
 
 // Index lists every route with its verdict. Its own health reflects only the
@@ -245,6 +249,23 @@ func (r *Runner) Index(now time.Time) (int, Index) {
 			}
 		}
 		e.mu.RUnlock()
+	}
+	for _, route := range slices.Sorted(maps.Keys(r.scheduled)) {
+		c := r.scheduled[route]
+		names = append(names, route)
+		c.mu.RLock()
+		aggregate := c.aggregate(now)
+		if c.stalled(now, r.scheduledSince) {
+			stalled = append(stalled, route)
+		}
+		c.mu.RUnlock()
+		routes["/v1/"+route] = aggregate.Summary
+		if !aggregate.Healthy {
+			unhealthy++
+		}
+		for item, summary := range aggregate.Items {
+			routes["/v1/"+route+"/"+item] = summary
+		}
 	}
 	results := map[string]string{config.APIServerGate: r.apiserver(now), "sample_fresh": result.OK}
 	if len(stalled) > 0 {

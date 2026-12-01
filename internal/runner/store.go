@@ -179,6 +179,9 @@ func (r *Runner) retireCollections(ctx context.Context) {
 			routes = append(routes, collection.Route)
 		}
 	}
+	for route := range r.scheduled {
+		routes = append(routes, route)
+	}
 	delay := retireRetry
 	for {
 		writeCtx, cancel := context.WithTimeout(ctx, storeTimeout)

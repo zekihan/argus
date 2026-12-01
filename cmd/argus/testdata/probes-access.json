@@ -1,0 +1,60 @@
+{
+  "name": "access",
+  "defaults": {
+    "kind": "http",
+    "resolver": "public",
+    "timeoutSeconds": 10,
+    "caFile": "FIXTURE_CA"
+  },
+  "items": [
+    {
+      "name": "gatehouse-invalid-session",
+      "url": "https://whoami-cluster-1.${DOMAIN}/api",
+      "redirects": "none",
+      "nonJSON": "allow",
+      "headers": {
+        "Cache-Control": "no-cache",
+        "Cookie": "__Secure-gatehouse-session-admin=invalid",
+        "Pragma": "no-cache"
+      },
+      "expect": {
+        "status": [401],
+        "body": [{"path": "hostname", "exists": false}]
+      }
+    },
+    {
+      "name": "bearer-header-stripping",
+      "url": "https://auth.${DOMAIN}/machine-probes/whoami-api",
+      "auth": {"oauth2": "authelia"},
+      "headers": {
+        "Cache-Control": "no-cache",
+        "Cookie": "authelia_session=gatus-old-cookie; authelia_session_auth=gatus-cookie-probe; _oauth2_proxy_admin=gatus-proxy-cookie",
+        "Pragma": "no-cache",
+        "X-Auth-Request-User": "gatus-spoof",
+        "X-Forwarded-User": "gatus-spoof"
+      },
+      "expect": {
+        "status": [200],
+        "certMinDays": 14,
+        "maxLatencyMs": 5000,
+        "body": [
+          {"path": "hostname", "exists": true},
+          {"path": "headers.Authorization", "exists": false},
+          {"path": "headers.Cookie", "exists": false},
+          {"path": "headers.X-Forwarded-User", "exists": false},
+          {"path": "headers.X-Auth-Request-User", "exists": false}
+        ]
+      }
+    },
+    {
+      "name": "invalid-bearer-token",
+      "url": "https://auth.${DOMAIN}/machine-probes/whoami-health",
+      "headers": {
+        "Authorization": "Bearer gatus-invalid",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache"
+      },
+      "expect": {"status": [401]}
+    }
+  ]
+}

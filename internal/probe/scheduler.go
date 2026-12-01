@@ -48,9 +48,24 @@ func (systemClock) WithTimeout(
 type Attempt struct {
 	StartedAt time.Time
 	Clock     Clock
+	details   *Details
+}
+
+// Details holds typed observations safe for metrics and responses.
+type Details struct {
+	CertificateNotAfter time.Time
+	DomainExpiry        time.Time
+	DNSAnswers          []string
 }
 
 func (a Attempt) Elapsed() time.Duration { return max(a.now().Sub(a.StartedAt), 0) }
+
+func (a Attempt) certificate(expiry time.Time) {
+	if a.details != nil &&
+		(a.details.CertificateNotAfter.IsZero() || expiry.Before(a.details.CertificateNotAfter)) {
+		a.details.CertificateNotAfter = expiry
+	}
+}
 
 func (a Attempt) now() time.Time {
 	if a.Clock == nil {
@@ -90,6 +105,7 @@ type Sample struct {
 	Dimensions map[string]string
 	Failures   map[string]string
 	Latency    time.Duration
+	Details    Details
 }
 
 // Sink receives completed attempts in per-item order. Calls for different items
@@ -366,10 +382,16 @@ func (s *Scheduler) sample(ctx context.Context, item Item, start time.Time) Samp
 	remaining := item.Timeout - s.clock.Now().Sub(start)
 	attemptCtx, cancel := s.clock.WithTimeout(ctx, remaining)
 	defer cancel()
-	dimensions := item.Probe(attemptCtx, Attempt{StartedAt: start, Clock: s.clock})
+	var details Details
+	dimensions := item.Probe(
+		attemptCtx,
+		Attempt{StartedAt: start, Clock: s.clock, details: &details},
+	)
 	end := s.clock.Now()
-	return sampleFrom(item.ID, start, end, dimensions,
+	sample := sampleFrom(item.ID, start, end, dimensions,
 		end.Sub(start) >= item.Timeout || errors.Is(attemptCtx.Err(), context.DeadlineExceeded))
+	sample.Details = details
+	return sample
 }
 
 func sampleFrom(

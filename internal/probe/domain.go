@@ -19,6 +19,7 @@ const (
 )
 
 type DomainConfig struct {
+	UserAgent   string
 	Domain      string
 	BaseURL     string // HTTPS registry base, e.g. https://rdap.verisign.com/com/v1/.
 	CAFile      string
@@ -62,8 +63,11 @@ func NewDomain(config DomainConfig, resolver Resolver, dialer Dialer) (Probe, er
 	}
 	target := base.JoinPath("domain", name)
 	probe, err := newHTTPProbe(HTTPConfig{
-		URL: target.String(), IPFamily: config.IPFamily, ConnectTo: config.ConnectTo,
-		CAFile: config.CAFile,
+		UserAgent: config.UserAgent,
+		URL:       target.String(),
+		IPFamily:  config.IPFamily,
+		ConnectTo: config.ConnectTo,
+		CAFile:    config.CAFile,
 	}, resolver, dialer)
 	if err != nil {
 		return nil, err
@@ -75,7 +79,7 @@ func NewDomain(config DomainConfig, resolver Resolver, dialer Dialer) (Probe, er
 		if code != result.OK {
 			return values
 		}
-		values[dimExpiry] = info.expiry(attempt.now(), config.MinDays)
+		values[dimExpiry] = info.expiry(attempt, config.MinDays)
 		values[dimRegistry] = registryStatus(info.Status)
 		values[dimNameservers] = info.checkNameservers(expected)
 		return values
@@ -141,7 +145,7 @@ func domainName(name string) bool {
 	return true
 }
 
-func (d rdapDomain) expiry(now time.Time, days int) string {
+func (d rdapDomain) expiry(attempt Attempt, days int) string {
 	var first time.Time
 	for _, event := range d.Events {
 		if event.Action != "expiration" {
@@ -158,7 +162,10 @@ func (d rdapDomain) expiry(now time.Time, days int) string {
 	if first.IsZero() {
 		return codeMissing
 	}
-	remaining := first.Sub(now)
+	if attempt.details != nil {
+		attempt.details.DomainExpiry = first
+	}
+	remaining := first.Sub(attempt.now())
 	if remaining < time.Duration(days)*day {
 		return result.Reason("expires_soon", result.Days(remaining.Hours()/24))
 	}

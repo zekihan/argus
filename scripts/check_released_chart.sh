@@ -40,13 +40,31 @@ for values in "$work"/argus/ci/*-values.yaml; do
   [ -f "$values" ] || continue
   "$HELM" template argus "$work/argus" -n argus -f "$values" > "$work/rendered.yaml"
   "$PYTHON" - "$work/rendered.yaml" "$work/config.json" <<'PYTHON'
+import json
 import sys
+from pathlib import Path
+
 import yaml
-documents = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-configs = [d["data"]["config.json"] for d in documents if d.get("kind") == "ConfigMap" and "config.json" in (d.get("data") or {})]
+
+documents = [d for d in yaml.safe_load_all(Path(sys.argv[1]).read_text()) if d]
+configs = [d["data"] for d in documents if d.get("kind") == "ConfigMap" and "config.json" in (d.get("data") or {})]
 if len(configs) != 1:
     sys.exit("expected exactly one rendered config.json")
-open(sys.argv[2], "w").write(configs[0])
+data = configs[0]
+target = Path(sys.argv[2])
+config = json.loads(data["config.json"])
+probes = config.get("probes", {})
+if "groupFiles" in probes:
+    files = []
+    for path in probes["groupFiles"]:
+        source = Path(path)
+        if source.parent != Path("/config") or source.name not in data:
+            sys.exit("probe groupFiles entry is missing from the rendered /config mount")
+        group = target.parent / source.name
+        group.write_text(data[source.name])
+        files.append(str(group))
+    probes["groupFiles"] = files
+target.write_text(json.dumps(config))
 PYTHON
   "$binary" serve -config "$work/config.json" -check-config
   checked=$((checked + 1))

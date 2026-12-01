@@ -33,7 +33,7 @@ func (e *Engine) Observe(ctx context.Context, batch store.Batch) {
 	defer e.mu.Unlock()
 
 	batches := e.observations(batch)
-	e.updateGates(batches)
+	observedGates := e.updateGates(batches)
 	for _, route := range slices.Sorted(maps.Keys(batches)) {
 		c, b := e.collections[route], batches[route]
 		e.observeCollection(ctx, c, b)
@@ -41,14 +41,7 @@ func (e *Engine) Observe(ctx context.Context, batch store.Batch) {
 			e.reconcileInventory(ctx, c, items, b.end)
 		}
 	}
-	var names []string
-	for route, b := range batches {
-		if name := e.collections[route].Gate; name != "" && b.end.Equal(e.gates[name].state.Last) {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	for _, name := range slices.Compact(names) {
+	for _, name := range observedGates {
 		e.flap(ctx, name, e.gates[name].state.Last)
 	}
 }
@@ -85,30 +78,48 @@ func (e *Engine) observations(batch store.Batch) map[string]*batchObservation {
 	return batches
 }
 
-func (e *Engine) updateGates(batches map[string]*batchObservation) {
+func (e *Engine) updateGates(batches map[string]*batchObservation) []string {
 	names := make(map[string]bool)
-	for route := range batches {
-		if name := e.collections[route].Gate; name != "" {
-			names[name] = true
+	for route, batch := range batches {
+		c := e.collections[route]
+		if c.Gate != "" {
+			names[c.Gate] = true
+		}
+		for item := range batch.items {
+			if name := c.ItemSettings[item].Gate; name != "" {
+				names[name] = true
+			}
 		}
 	}
+	var observed []string
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		g := e.gates[name]
 		var at time.Time
 		healthy := true
-		for _, route := range g.routes {
-			b := batches[route]
+		for _, key := range g.members {
+			b := batches[key.Collection]
 			if b == nil {
 				healthy = false
 				continue
 			}
-			healthy = healthy && e.gateHealthy(e.collections[route], b)
-			if b.end.After(at) {
-				at = b.end
+			c := e.subjectCollection(key)
+			if key.Item != "" {
+				sample := b.items[key.Item]
+				healthy = !hasAlertingFailure(c.Policy, sample, false)
+				at = sample.EndedAt
+			} else {
+				healthy = healthy && e.gateHealthy(c, b)
+				if b.end.After(at) {
+					at = b.end
+				}
 			}
 		}
-		e.observeGate(name, healthy, at)
+		if at.After(g.state.Last) {
+			e.observeGate(name, healthy, at)
+			observed = append(observed, name)
+		}
 	}
+	return observed
 }
 
 func (e *Engine) gateHealthy(c *collectionState, b *batchObservation) bool {
@@ -153,7 +164,7 @@ func (e *Engine) observeCollection(ctx context.Context, c *collectionState, b *b
 		e.evaluate(ctx, c, c.subject(""), singleObservation(*b.summary))
 	}
 	for _, item := range slices.Sorted(maps.Keys(b.items)) {
-		e.evaluate(ctx, c, c.subject(item), singleObservation(b.items[item]))
+		e.evaluate(ctx, c.forItem(item), c.subject(item), singleObservation(b.items[item]))
 	}
 }
 
@@ -174,10 +185,10 @@ func (e *Engine) recordSamples(c *collectionState, b *batchObservation) {
 			delete(b.items, item)
 			continue
 		}
-		state.record(sample, c.MaxAge)
+		state.record(sample, c.forItem(item).MaxAge)
 		state.last, state.dimensions = sample.EndedAt, sample.Dimensions
 		state.staleAt = time.Time{}
-		if c.enabled() {
+		if c.enabled() || c.ItemSettings != nil {
 			e.observeSample(sample)
 		}
 	}
@@ -271,8 +282,8 @@ func (e *Engine) fresh(now time.Time) bool {
 		if len(c.items) == 0 && !within(now, c.last, e.started, c.MaxAge) {
 			return false
 		}
-		for _, item := range c.items {
-			if !within(now, item.last, e.started, c.MaxAge) {
+		for name, item := range c.items {
+			if !within(now, item.last, e.started, c.forItem(name).MaxAge) {
 				return false
 			}
 		}
@@ -298,30 +309,30 @@ func (e *Engine) stale(ctx context.Context, now time.Time) {
 	}
 	for _, route := range routes {
 		c := e.collections[route]
-		if c.enabled() && route != SelfTestCollection {
+		if (c.enabled() || c.ItemSettings != nil) && route != SelfTestCollection {
 			e.staleCollection(ctx, c, now)
 		}
 	}
 }
 
 func (e *Engine) staleCollection(ctx context.Context, c *collectionState, now time.Time) {
-	gate := e.blocked(c, now)
 	var aggregate bool
 	for _, name := range slices.Sorted(maps.Keys(c.items)) {
 		sample := c.items[name]
-		if sample.last.IsZero() || now.Sub(sample.last) <= c.MaxAge ||
-			(!sample.staleAt.IsZero() && now.Sub(sample.staleAt) < c.Interval) {
+		item := c.forItem(name)
+		if sample.last.IsZero() || now.Sub(sample.last) <= item.MaxAge ||
+			(!sample.staleAt.IsZero() && now.Sub(sample.staleAt) < item.Interval) {
 			continue
 		}
 		e.observeStale(c, name, sample)
 		sample.staleAt = now
-		if gate != "" {
+		if !item.enabled() || e.blocked(item, now) != "" {
 			continue
 		}
 		if c.Unit == config.UnitCollection {
 			aggregate = aggregate || !e.muted(c, name, now)
 		} else if !c.hasSummary || name == "" {
-			e.evaluate(ctx, c, c.subject(name), staleObservation(now))
+			e.evaluate(ctx, item, c.subject(name), staleObservation(now))
 		}
 	}
 	if aggregate {

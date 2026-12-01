@@ -207,7 +207,7 @@ maintained by hand.
 | Kind | Dimensions | Expectations |
 |---|---|---|
 | `http` | `resolve`, `connect`, `tls`, `certificate`, `auth`, `status`, `body`, `latency` | `status` (list), `body` assertions, `maxLatencyMs`, `certMinDays`, `tls: client_cert_required`, `redirects` |
-| `tcp` | `resolve`, `connect`, `reply`, `latency` | optional `send` and `expectPrefix` (up to 4 KiB read) |
+| `tcp` | `resolve`, `connect`, `reply`, `latency` | optional `send` and either `expectPrefix` or `expectContains` (up to 4 KiB read) |
 | `tls` | `resolve`, `connect`, `tls`, `certificate`, `latency` | `certMinDays` |
 | `dns` | `connect`, `rcode`, `answer`, `latency` | `server`, `protocol` (`udp`, falling back to TCP on truncation, or `tcp`), `name`, `type` (`A`, `AAAA`), `answers` (`exact` or `allowed`) |
 | `ssh` | `resolve`, `connect`, `host_key`, `latency` | the host key matches the reviewed `known_hosts` entry (bare `host` on 22, `[host]:port` otherwise) |
@@ -215,6 +215,10 @@ maintained by hand.
 
 A dimension that doesn't apply (no TLS on plain HTTP, `resolve` with `connectTo`, no latency
 expectation) is `n/a`.
+
+A TCP probe can use `expectContains` to match a case-sensitive substring anywhere in the first
+4 KiB of the reply. The Redis probe sends `PING\r\n` and sets `expectContains: NOAUTH` to
+preserve the frozen Gatus assertion `pat(*NOAUTH*)`.
 
 **`http`.**
 - Methods `GET`, `HEAD` and `POST` (optional fixed body).
@@ -228,7 +232,9 @@ expectation) is `n/a`.
     chain in the mapping file, and the constraints include every hop's path. (`qbittorrent/`,
     `goaccess/` and `rustfs/console/` are likely to redirect.) A redirect to another origin fails
     `status` as `redirect_off_origin`.
-- `headers` are literal; secret values come only from `auth`.
+- `headers` values are literal, stored in Git and must never contain real credentials. A probe
+  can send a literal `Cookie` alongside `auth`. Literal `Authorization` is allowed only without
+  `auth`. `Host`, `Content-Length`, `Transfer-Encoding` and `Proxy-Authorization` are reserved.
 - `identity` names a client certificate from `probes.identities` (`allowed`, `canary`) or `none`.
   Certificate files are re-read when they change, as the server certificate already is.
 - `auth` is one of:
@@ -236,7 +242,6 @@ expectation) is `n/a`.
     The client lists the exact URLs it may send tokens to (the four machine-probe URLs), and a
     probe with another URL fails at load. The token is cached until 60 s before `expires_in` and
     dropped on any 401 from a target and whenever the secret file changes.
-  - `bearerFile`;
   - `serviceAccount: true`, for the Kubernetes API probes only (*Kubernetes API servers*).
 - TLS verifies against the system roots plus an optional `caFile`, with an optional `serverName`.
   There is no option to skip verification.
@@ -408,8 +413,9 @@ with a reason. Argus needs no HTTPRoute RBAC for it. Of today's 11 uncovered hos
 
 - `internet`: TCP connects to two configured resolvers (1.1.1.1:53, 9.9.9.9:53) every 60 s; healthy
   if either answers. A probe depends on it only when its path does: when it resolves through the
-  public resolvers, or targets a public IP literal. A LAN IP literal or `resolver: cluster` never
-  depends on it. It pages with the `ingress` policy.
+  public resolvers, or dials a public IP literal regardless of resolver setting. LAN IP literals
+  and names resolved through cluster DNS have no internet dependency. The gate pages with the
+  `ingress` policy.
 - `apiserver`: the existing process result. Every Kubernetes collection depends on it, so an API,
   token or RBAC-wide failure pages once, as the `argus` gate does today. It pages with the `fast`
   policy.
@@ -1065,6 +1071,23 @@ Two release checks cover this:
   }
 }
 ```
+
+The probe section defaults to 16 ordinary workers. An empty `groupFiles` list
+leaves scheduled groups and the `internet` gate disabled. An item can override
+each inherited expectation independently. Its list-valued fields replace the
+default lists, and its `auth`, `answers` and `headers` replace the corresponding
+objects. TCP, TLS and SSH use `address`. HTTP uses `url` and an optional POST
+`body`. A direct DNS probe sets `server`, `queryName`, `type` and optionally
+`protocol`. RDAP uses `domain` and `baseURL`. TCP reply, DNS answer and RDAP
+nameserver expectations go under `expect`.
+
+The default policy is `service`, with `ingress`, `access`, `hosts` and `quick`
+for the ingress, access, hosts and t3-mesh groups respectively. Direct DNS
+and Kubernetes API probes default to `fast`, and RDAP defaults to `domain`.
+An item or group defaults can set `alert` explicitly. The policy supplies the
+default interval for `access`, `hosts` and `domain`. Other probes default to
+60 seconds. The default timeout is 10 seconds, and an item goes stale after
+three intervals.
 
 Existing collections take the same alerting fields under `checks`. DoH, for example, gets its
 gate once milestone 2 brings `cloudflare`:

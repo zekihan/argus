@@ -4,6 +4,8 @@
 {{- $telegram := get (.Values.alerting | default dict) "telegram" -}}
 {{- $hosts := .Values.checks.hosts.enabled -}}
 {{- $pbs := .Values.checks.pbs.enabled -}}
+{{- $probes := .Values.probes -}}
+{{- $github := and .Values.checks.upstreams.enabled .Values.upstreams.existingSecret -}}
 {{- if and $pbs (not .Values.pbs.existingSecret) -}}
 {{- fail "pbs.existingSecret must name the PBS token Secret when checks.pbs is enabled" -}}
 {{- end -}}
@@ -100,6 +102,28 @@ spec:
               mountPath: /etc/argus/telegram
               readOnly: true
             {{- end }}
+            {{- if $probes.groups }}
+            {{- range $name := keys $probes.identities | sortAlpha }}
+            - name: probe-identity-{{ $name }}
+              mountPath: /etc/argus/probe-identities/{{ $name }}
+              readOnly: true
+            {{- end }}
+            {{- range $name := keys $probes.oauth2 | sortAlpha }}
+            - name: probe-oauth-{{ $name }}
+              mountPath: /etc/argus/probe-oauth/{{ $name }}
+              readOnly: true
+            {{- end }}
+            {{- with $probes.caBundle }}
+            - name: probe-ca
+              mountPath: /etc/argus/probe-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if $github }}
+            - name: github
+              mountPath: /etc/argus/github
+              readOnly: true
+            {{- end }}
             {{- if .Values.store.enabled }}
             - name: data
               mountPath: /data
@@ -169,6 +193,47 @@ spec:
                 path: token
               - key: {{ $telegram.chatIDKey | default "chat_id" | quote }}
                 path: chat_id
+        {{- end }}
+        {{- if $probes.groups }}
+        {{- range $name, $identity := $probes.identities }}
+        - name: probe-identity-{{ $name }}
+          secret:
+            secretName: {{ $identity.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $identity.certKey | default "tls.crt" | quote }}
+                path: tls.crt
+              - key: {{ $identity.keyKey | default "tls.key" | quote }}
+                path: tls.key
+        {{- end }}
+        {{- range $name, $client := $probes.oauth2 }}
+        - name: probe-oauth-{{ $name }}
+          secret:
+            secretName: {{ $client.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $client.clientIDKey | default "client_id" | quote }}
+                path: client_id
+              - key: {{ $client.clientSecretKey | default "client_secret" | quote }}
+                path: client_secret
+        {{- end }}
+        {{- with $probes.caBundle }}
+        - name: probe-ca
+          configMap:
+            name: {{ .existingConfigMap | quote }}
+            items:
+              - key: {{ .key | default "ca.crt" | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
+        {{- if $github }}
+        - name: github
+          secret:
+            secretName: {{ .Values.upstreams.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.upstreams.secretKey | quote }}
+                path: token
         {{- end }}
         {{- if .Values.store.enabled }}
         - name: data

@@ -49,13 +49,13 @@ func (e *Engine) beginPromotion(ctx context.Context) {
 			continue
 		}
 		p.targets[id] = true
-		c := e.collections[i.Collection]
+		c := e.subjectCollection(i.Key)
 		producers[c.Producer] = true
 		for _, name := range c.DependsOn {
 			if g := e.gates[name]; g != nil {
 				p.generations[name] = g.state.Generation
-				for _, route := range g.routes {
-					producers[e.collections[route].Producer] = true
+				for _, member := range g.members {
+					producers[e.subjectCollection(member).Producer] = true
 				}
 			}
 		}
@@ -127,7 +127,7 @@ func (e *Engine) promotionSampled(i *Incident) bool {
 	if i.State != firing {
 		return true
 	}
-	for _, name := range e.collections[i.Collection].DependsOn {
+	for _, name := range e.subjectCollection(i.Key).DependsOn {
 		g := e.gates[name]
 		if g == nil || !g.ready || i.sampleStarted().Before(g.state.Since) {
 			return false

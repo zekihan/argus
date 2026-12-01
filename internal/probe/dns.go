@@ -95,9 +95,23 @@ func (q dnsQuestion) sample(
 	latency(attempt, config.MaxLatencyMs, values)
 	values[dimRCode] = rcodeResult(resp.RCode)
 	if resp.RCode == 0 {
-		values[dimAnswer] = dnsAnswer(resp.Addresses(false), expected, config.Exact != nil)
+		addresses := resp.Addresses(false)
+		values[dimAnswer] = dnsAnswer(addresses, expected, config.Exact != nil)
+		if attempt.details != nil {
+			attempt.details.DNSAnswers = answersForSample(addresses)
+		}
 	}
 	return values
+}
+
+func answersForSample(addresses []netip.Addr) []string {
+	answers := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		answers = append(answers, address.String())
+	}
+	slices.Sort(answers)
+	answers = slices.Compact(answers)
+	return answers[:min(len(answers), 16)]
 }
 
 func dnsServer(server, family string) (string, error) {

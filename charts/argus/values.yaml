@@ -57,6 +57,11 @@ pbs:
   secretKey: token
   ca: ""
 
+# Secret holding the GitHub token for checks.upstreams.
+upstreams:
+  existingSecret: ""
+  secretKey: token
+
 # The pgBackRest ledger ConfigMap. The chart creates it once with an empty
 # ledger; it is kept on uninstall and never pruned by Argo CD.
 state:
@@ -170,6 +175,9 @@ checks:
     fingerprint: ""
     expected: []
     exclude: []
+  upstreams:
+    enabled: false
+    catalog: []
 
 service:
   port: 8443
@@ -202,6 +210,8 @@ networkPolicy:
   # SSH egress to IPv4 host addresses is derived from checks.hosts.hosts;
   # list {cidr, port} here for hosts given by name.
   sshPeers: []
+  # Destination and port pairs for probes and upstreams.
+  probeEgress: []
   extraEgress: []
 
 resources:
@@ -233,6 +243,13 @@ probes:
     periodSeconds: 20
   readiness:
     periodSeconds: 10
+  # Black-box probes are enabled by supplying one or more groups.
+  groups: {}
+  identities: {}
+  oauth2: {}
+  serviceAccountTargets: []
+  # Bundle for internal HTTPS probes at /etc/argus/probe-ca/ca.crt.
+  caBundle: {}
 podAnnotations: {}
 nodeSelector: {}
 tolerations: []

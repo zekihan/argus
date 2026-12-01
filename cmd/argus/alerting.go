@@ -13,6 +13,7 @@ import (
 	"github.com/zekihan/go-commons/metrics"
 
 	"github.com/zekihan/argus/internal/alert"
+	"github.com/zekihan/argus/internal/checks/probes"
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/notify/telegram"
 	"github.com/zekihan/argus/internal/probe"
@@ -38,19 +39,34 @@ func buildAlerting(
 	if err != nil {
 		return nil, err
 	}
-	e, err := alert.New(ctx, alert.Options{
-		Config: alerts, Collections: collections, Store: db,
-		Logger: logger, Metrics: reg, QueueNow: r.QueueNow,
-	})
-	if err != nil {
-		return nil, err
+	groups := probes.Register(cfg.Probes, alerts.ResolvedPolicies(), r, reg)
+	collections = append(collections, groups.Collections...)
+	var e *alert.Engine
+	items := append(groups.Items, probe.SelfTest())
+	maxConcurrent := 0
+	if cfg.Probes != nil {
+		maxConcurrent = cfg.Probes.MaxConcurrentProbes
 	}
-	scheduler, err := probe.NewScheduler([]probe.Item{probe.SelfTest()}, 0, nil,
+	scheduler, err := probe.NewScheduler(items, maxConcurrent, nil,
 		func(ctx context.Context, sample probe.Sample) {
-			e.Observe(ctx, selfTestBatch(sample))
+			if sample.ItemID == probe.SelfTestID {
+				e.Observe(ctx, selfTestBatch(sample))
+				return
+			}
+			groups.Publish(ctx, sample)
 		})
 	if err != nil {
 		return nil, errors.New("probe: scheduler_failed")
+	}
+	e, err = alert.New(ctx, alert.Options{
+		Config: alerts, Collections: collections, Store: db, Logger: logger, Metrics: reg,
+		QueueNow: func(ids ...string) {
+			r.QueueNow(ids...)
+			scheduler.QueueNow(ids...)
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
 	var credentials config.Telegram
 	if alerts.Telegram != nil {
@@ -147,6 +163,14 @@ func (a *alertRuntime) run(ctx context.Context, runChecks func(context.Context))
 func requiresAlertAPI(cfg config.Config) bool {
 	if cfg.Alerting == nil {
 		return false
+	}
+	for _, group := range cfg.Probes.Groups() {
+		if cfg.Alerting.EffectiveMode(group.Route(), config.ProbeScope) != config.ModeOff &&
+			slices.ContainsFunc(group.Items, func(item config.ProbeItem) bool {
+				return slices.Contains(item.DependsOn, config.APIServerGate)
+			}) {
+			return true
+		}
 	}
 	return slices.ContainsFunc(cfg.Enabled(), func(check config.EnabledCheck) bool {
 		return slices.Contains(check.DependsOn, config.APIServerGate) &&

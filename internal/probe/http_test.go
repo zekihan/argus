@@ -129,7 +129,8 @@ func TestHTTPRedirects(t *testing.T) {
 	var externalCalls atomic.Int32
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		externalCalls.Add(1)
-		if req.Header.Get("X-Literal") != "" || req.Header.Get("Authorization") != "" {
+		if req.Header.Get("X-Literal") != "" || req.Header.Get("Authorization") != "" ||
+			req.Header.Get("Cookie") != "" {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
@@ -145,40 +146,37 @@ func TestHTTPRedirects(t *testing.T) {
 		case "/loop":
 			w.Header().Set("Location", "/loop")
 		case "/check":
-			if req.Header.Get("X-Literal") != "must-stay-on-origin" {
+			if req.Header.Get("X-Literal") != "must-stay-on-origin" ||
+				req.Header.Get(
+					"Authorization",
+				) != "Bearer fixture-invalid" || req.Header.Get("Cookie") != "fixture=invalid" {
 				w.WriteHeader(http.StatusBadRequest)
 			}
 			return
 		}
 		w.WriteHeader(http.StatusFound)
 	}), nil, false)
-	token := writeProbeFile(t, "token", []byte("fake-secret"))
 	for _, tt := range []struct {
-		path, redirects, token, status string
+		path, redirects, status string
 	}{
-		{"/same", follow, "", result.OK},
-		{"/away", follow, "", result.OK},
-		{"/invalid", follow, "", "invalid_redirect"},
-		{"/loop", follow, "", "too_many_redirects"},
-		{"/away", noRedirect, "", "unexpected_status(302)"},
-		{"/away", "", token, "unexpected_status(302)"},
+		{"/same", follow, result.OK},
+		{"/away", follow, result.OK},
+		{"/invalid", follow, "invalid_redirect"},
+		{"/loop", follow, "too_many_redirects"},
+		{"/away", noRedirect, "unexpected_status(302)"},
 	} {
 		cfg := HTTPConfig{
 			URL: server.URL + tt.path, CAFile: ca, Redirects: tt.redirects,
-			BearerFile: tt.token, Headers: http.Header{"X-Literal": {"must-stay-on-origin"}},
+			Headers: http.Header{
+				"X-Literal":     {"must-stay-on-origin"},
+				"Authorization": {"Bearer fixture-invalid"},
+				"Cookie":        {"fixture=invalid"},
+			},
 		}
-		got := httpSample(t, cfg)
-		expectDimensions(t, got, map[string]string{dimStatus: tt.status})
-		if strings.Contains(fmt.Sprint(got), "fake-secret") {
-			t.Fatal("secret in result")
-		}
+		expectDimensions(t, httpSample(t, cfg), map[string]string{dimStatus: tt.status})
 	}
 	if externalCalls.Load() != 1 {
 		t.Fatalf("external redirect ran %d times", externalCalls.Load())
-	}
-	_, err := NewHTTP(HTTPConfig{URL: server.URL, BearerFile: token, Redirects: follow}, nil, nil)
-	if err == nil {
-		t.Fatal("explicit authenticated redirect was allowed")
 	}
 }
 
@@ -296,11 +294,14 @@ func TestHTTPOptions(t *testing.T) {
 		{URL: base, RequestBody: "unexpected input"},
 		{URL: base, NonJSON: "ignore"},
 		{URL: "https://user:secret@example.com"}, //nolint:gosec // Synthetic URL used to verify rejection.
-		{URL: base, Headers: http.Header{"Authorization": {"literal-secret"}}},
+		{URL: base, Headers: http.Header{"authorization": {"Bearer fixture-invalid"}}, ServiceAccount: &ServiceAccountConfig{}},
+		{URL: base, Headers: http.Header{"Host": {"fixture"}}},
+		{URL: base, Headers: http.Header{"Content-Length": {"1"}}},
+		{URL: base, Headers: http.Header{"Transfer-Encoding": {"chunked"}}},
+		{URL: base, Headers: http.Header{"Proxy-Authorization": {"Bearer fixture-invalid"}}},
 		{URL: base, Headers: http.Header{"X-Literal": {"invalid\x01value"}}},
 		{URL: base, Status: []int{999}},
 		{URL: base, ClientCertRequired: true, Identity: &IdentityFiles{CertFile: "cert", KeyFile: "key"}},
-		{URL: "http://example.com", BearerFile: "file"},
 		{URL: base, Body: []BodyAssertion{{Path: "invalid..path", Exists: new(true)}}},
 		{URL: base, Body: []BodyAssertion{{Path: "field", Exists: new(true), Equals: json.RawMessage("true")}}},
 	} {

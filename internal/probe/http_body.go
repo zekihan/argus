@@ -27,14 +27,14 @@ const (
 // BodyAssertion selects one operation. Raw JSON distinguishes explicit null
 // from an omitted comparison value.
 type BodyAssertion struct {
-	Path          string
-	Equals        json.RawMessage
-	NotEquals     json.RawMessage
-	Contains      json.RawMessage
-	Exists        *bool
-	OneOf         []json.RawMessage
-	MaxAgeSeconds int
-	Text          *string
+	Path          string            `json:"path,omitempty"`
+	Equals        json.RawMessage   `json:"equals,omitempty"`
+	NotEquals     json.RawMessage   `json:"notEquals,omitempty"`
+	Contains      json.RawMessage   `json:"contains,omitempty"`
+	Exists        *bool             `json:"exists,omitempty"`
+	OneOf         []json.RawMessage `json:"oneOf,omitempty"`
+	MaxAgeSeconds int               `json:"maxAgeSeconds,omitempty"`
+	Text          *string           `json:"text,omitempty"`
 }
 
 type bodyAssertion struct {

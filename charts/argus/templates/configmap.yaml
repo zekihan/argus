@@ -1,3 +1,20 @@
+{{- $needsKnownHosts := .Values.checks.hosts.enabled -}}
+{{- range $group := .Values.probes.groups -}}
+  {{- $defaults := $group.defaults | default dict -}}
+  {{- range $item := $group.items -}}
+    {{- $kind := $item.kind | default $defaults.kind -}}
+    {{- $knownHostsFile := get $defaults "knownHostsFile" -}}
+    {{- if hasKey $item "knownHostsFile" -}}
+      {{- $knownHostsFile = $item.knownHostsFile -}}
+    {{- end -}}
+    {{- if and (eq $kind "ssh") (eq ($knownHostsFile | default "/config/known_hosts") "/config/known_hosts") -}}
+      {{- $needsKnownHosts = true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if and $needsKnownHosts (not (trim .Values.ssh.knownHosts)) -}}
+  {{- fail "ssh.knownHosts must hold the reviewed known_hosts for checks or probes that use /config/known_hosts" -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,9 +25,13 @@ metadata:
 data:
   config.json: |
     {{- include "argus.config" . | nindent 4 }}
-  {{- if .Values.checks.hosts.enabled }}
+  {{- range $name, $group := .Values.probes.groups }}
+  probes-{{ $name }}.json: |
+    {{- set (deepCopy $group) "name" $name | toJson | nindent 4 }}
+  {{- end }}
+  {{- if or $needsKnownHosts (and .Values.probes.groups .Values.ssh.knownHosts) }}
   known_hosts: |
-    {{- required "ssh.knownHosts must hold the reviewed known_hosts when checks.hosts is enabled" .Values.ssh.knownHosts | nindent 4 }}
+    {{- .Values.ssh.knownHosts | nindent 4 }}
   {{- end }}
   {{- if and .Values.checks.pbs.enabled .Values.pbs.ca }}
   pbs-ca.pem: |

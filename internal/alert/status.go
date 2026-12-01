@@ -122,6 +122,7 @@ func (e *Engine) ResolveItemPath(path string) (store.ItemKey, bool) {
 
 func (e *Engine) itemStatus(c *collectionState, name string, now time.Time) ItemStatus {
 	state := c.items[name]
+	item := c.forItem(name)
 	key := store.ItemKey{Collection: c.Route, Item: name}
 	row := ItemStatus{
 		ItemKey: key,
@@ -129,7 +130,7 @@ func (e *Engine) itemStatus(c *collectionState, name string, now time.Time) Item
 		Failures: state.failures, IncidentState: "none",
 		Muted: e.muted(c, name, now), Maintenance: !e.maintenance(c, now).IsZero(),
 	}
-	if row.Group == "" {
+	if row.Group == "" || c.ItemSettings != nil {
 		row.Group = c.Route
 	}
 	switch {
@@ -137,8 +138,10 @@ func (e *Engine) itemStatus(c *collectionState, name string, now time.Time) Item
 		row.Failures = []StatusFailure{{collectionDimension, result.Pending, e.started}}
 	case now.Sub(state.last) < -time.Minute:
 		row.Failures = []StatusFailure{{collectionDimension, staleReason, now}}
-	case now.Sub(state.last) > c.MaxAge:
-		row.Failures = []StatusFailure{{collectionDimension, staleReason, state.last.Add(c.MaxAge)}}
+	case now.Sub(state.last) > item.MaxAge:
+		row.Failures = []StatusFailure{
+			{collectionDimension, staleReason, state.last.Add(item.MaxAge)},
+		}
 	}
 	row.Healthy = len(row.Failures) == 0
 	i := currentIncident(c, name)
@@ -146,7 +149,7 @@ func (e *Engine) itemStatus(c *collectionState, name string, now time.Time) Item
 		row.IncidentID, row.IncidentState = i.ID, i.State
 	}
 	if i == nil || i.CappedBy == "" {
-		row.BlockedBy = e.itemBlocked(c, state, now)
+		row.BlockedBy = e.itemBlocked(item, state, now)
 	}
 	if row.BlockedBy == "" && name != "" && c.hasSummary &&
 		(c.collectionFailed || !within(now, c.last, e.started, c.MaxAge)) {

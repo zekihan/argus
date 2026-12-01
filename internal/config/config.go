@@ -259,7 +259,7 @@ func validHostName(name string) bool {
 
 func (d *DoH) validate() error {
 	u, err := url.Parse(d.URL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+	if err != nil || u.Scheme != schemeHTTPS || u.Hostname() == "" || u.User != nil ||
 		u.RawQuery != "" ||
 		u.Fragment != "" {
 		return errors.New("url must be an HTTPS URL without credentials, query or fragment")
@@ -306,6 +306,7 @@ type Config struct {
 	TokenFile                string         `json:"tokenFile"`
 	TLS                      *TLS           `json:"tls,omitempty"`
 	State                    State          `json:"state"`
+	Probes                   *Probes        `json:"probes,omitempty"`
 	Alerting                 *Alerting      `json:"alerting,omitempty"`
 	Store                    *Store         `json:"store,omitempty"`
 	PollIntervalSeconds      int            `json:"pollIntervalSeconds"`
@@ -494,6 +495,11 @@ func (c *Config) Validate() error {
 	if c.Store != nil {
 		if err := c.Store.validate(); err != nil {
 			return err
+		}
+	}
+	if c.Probes != nil {
+		if err := c.Probes.load(); err != nil {
+			return fmt.Errorf("probes: %w", err)
 		}
 	}
 	return c.validateChecks()
@@ -988,7 +994,7 @@ func (p *PBS) MaxAge(group string) (int, bool) {
 }
 
 func origin(u *url.URL, err error) bool {
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+	return err == nil && u.Scheme == schemeHTTPS && u.Hostname() != "" && u.User == nil &&
 		u.RawQuery == "" && u.Fragment == "" && (u.Path == "" || u.Path == "/")
 }
 

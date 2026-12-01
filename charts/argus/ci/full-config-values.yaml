@@ -137,6 +137,73 @@
           }
         }
       }
+    ],
+    "probeEgress": [
+      {
+        "to": [
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.53/32"
+            }
+          },
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.54/32"
+            }
+          },
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.55/32"
+            }
+          }
+        ],
+        "ports": [
+          {
+            "protocol": "TCP",
+            "port": 53
+          }
+        ]
+      },
+      {
+        "to": [
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.81/32"
+            }
+          },
+          {
+            "ipBlock": {
+              "cidr": "2001:db8::81/128"
+            }
+          },
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.90/32"
+            }
+          }
+        ],
+        "ports": [
+          {
+            "protocol": "TCP",
+            "port": 443
+          }
+        ]
+      },
+      {
+        "to": [
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.116/32"
+            }
+          }
+        ],
+        "ports": [
+          {
+            "protocol": "TCP",
+            "port": 8427
+          }
+        ]
+      }
     ]
   },
   "checks": {
@@ -445,6 +512,321 @@
       "collectionTimeoutSeconds": 20,
       "maxSampleAgeSeconds": 180,
       "dnsResolver": "1.1.1.1:53"
+    },
+    "upstreams": {
+      "enabled": true,
+      "intervalSeconds": 21600,
+      "collectionTimeoutSeconds": 45,
+      "maxSampleAgeSeconds": 64800,
+      "alert": "upstream",
+      "alertUnit": "item",
+      "dependsOn": [],
+      "gate": "upstream-fixture",
+      "catalog": [
+        {
+          "repository": "example/public",
+          "staleAfterDays": 720,
+          "comment": "Stable project for chart validation"
+        },
+        {
+          "repository": "example/forgejo",
+          "host": "codeberg.org"
+        },
+        {
+          "repository": "example/private",
+          "private": true,
+          "updateOwner": "example",
+          "comment": "Private fixture"
+        }
+      ]
     }
+  },
+  "probes": {
+    "userAgent": "Argus_chart-validation (Linux)",
+    "maxConcurrentProbes": 16,
+    "resolvers": {
+      "public": [
+        "192.0.2.53:53",
+        "192.0.2.54:53"
+      ],
+      "internet": [
+        "192.0.2.53:53",
+        "192.0.2.55:53"
+      ]
+    },
+    "identities": {
+      "allowed": {
+        "existingSecret": "argus-probe-mtls"
+      }
+    },
+    "oauth2": {
+      "authelia": {
+        "existingSecret": "argus-probe-oauth",
+        "tokenURL": "https://auth.example.net/api/oidc/token",
+        "allowedURLs": [
+          "https://auth.example.net/machine-probes/ready"
+        ],
+        "scopes": [
+          "probe:read"
+        ],
+        "caFile": "/etc/argus/probe-ca/ca.crt"
+      }
+    },
+    "serviceAccountTargets": [
+      {
+        "origin": "https://192.0.2.80:6443",
+        "dial": "192.0.2.80:6443",
+        "san": "192.0.2.80",
+        "path": "/readyz"
+      }
+    ],
+    "caBundle": {
+      "existingConfigMap": "postgres-ca",
+      "key": "bundle.pem"
+    },
+    "groups": {
+      "access": {
+        "defaults": {
+          "kind": "http",
+          "alert": "access"
+        },
+        "items": [
+          {
+            "name": "allowed",
+            "url": "https://mtls.example.net/",
+            "identity": "allowed",
+            "expect": {
+              "status": [
+                200
+              ]
+            }
+          },
+          {
+            "name": "refusal",
+            "url": "https://mtls.example.net/",
+            "identity": "none",
+            "control": "allowed",
+            "expect": {
+              "tls": "client_cert_required"
+            }
+          },
+          {
+            "name": "oauth",
+            "url": "https://auth.example.net/machine-probes/ready",
+            "auth": {
+              "oauth2": "authelia"
+            },
+            "redirects": "none"
+          }
+        ]
+      },
+      "kubernetes-api": {
+        "defaults": {
+          "kind": "http",
+          "resolver": "cluster",
+          "alert": "fast"
+        },
+        "items": [
+          {
+            "name": "vip",
+            "url": "https://192.0.2.80:6443/readyz",
+            "auth": {
+              "serviceAccount": true
+            },
+            "expect": {
+              "certMinDays": 30,
+              "body": [
+                {
+                  "text": "ok"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "pipeline": {
+        "defaults": {
+          "kind": "http",
+          "resolver": "system",
+          "alert": "service",
+          "dependsOn": [
+            "victoriametrics"
+          ]
+        },
+        "items": [
+          {
+            "name": "victoriametrics",
+            "url": "http://192.0.2.116:8427/health",
+            "gate": "victoriametrics",
+            "dependsOn": []
+          },
+          {
+            "name": "victorialogs",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=up%7Bjob%3D%22victorialogs%22%7D+%3D%3D+1",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result[0].value[1]",
+                  "equals": "1"
+                }
+              ]
+            }
+          },
+          {
+            "name": "vmalert",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=up%7Bjob%3D%22vmalert%22%7D+%3D%3D+1",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result[0].value[1]",
+                  "equals": "1"
+                }
+              ]
+            }
+          },
+          {
+            "name": "vmalert-logs",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=up%7Bjob%3D%22vmalert-logs%22%7D+%3D%3D+1",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result[0].value[1]",
+                  "equals": "1"
+                }
+              ]
+            }
+          },
+          {
+            "name": "alertmanager",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=up%7Bjob%3D%22alertmanager%22%7D+%3D%3D+1",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result[0].value[1]",
+                  "equals": "1"
+                }
+              ]
+            }
+          },
+          {
+            "name": "vmalert-delivery",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=%28last_over_time%28ALERTS%7Balertname%3D%22Watchdog%22%2Calertstate%3D%22firing%22%7D%5B5m%5D%29+%3D%3D+1%29+and+on%28%29+%28sum%28increase%28vmalert_alerts_send_errors_total%7Bjob%3D%22vmalert%22%7D%5B5m%5D%29%29+%3D%3D+0%29",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result[0].value[1]",
+                  "equals": "1"
+                }
+              ]
+            }
+          },
+          {
+            "name": "vmalert-logs-delivery",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=%28last_over_time%28ALERTS%7Balertname%3D%22WatchdogLogs%22%2Calertstate%3D%22firing%22%7D%5B5m%5D%29+%3D%3D+1%29+and+on%28%29+%28sum%28increase%28vmalert_alerts_send_errors_total%7Bjob%3D%22vmalert-logs%22%7D%5B5m%5D%29%29+%3D%3D+0%29",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result[0].value[1]",
+                  "equals": "1"
+                }
+              ]
+            }
+          },
+          {
+            "name": "alertmanager-telegram",
+            "url": "http://192.0.2.116:8427/api/v1/query?query=%28increase%28alertmanager_notifications_failed_total%7Bintegration%3D%22telegram%22%7D%5B15m%5D%29+%3E+0%29+or+absent%28alertmanager_notifications_total%7Bintegration%3D%22telegram%22%7D%29",
+            "expect": {
+              "status": [
+                200
+              ],
+              "body": [
+                {
+                  "path": "status",
+                  "equals": "success"
+                },
+                {
+                  "path": "data.resultType",
+                  "equals": "vector"
+                },
+                {
+                  "path": "data.result",
+                  "equals": []
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "upstreams": {
+    "existingSecret": "argus-upstreams",
+    "secretKey": "github-token"
   }
 }

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/zekihan/argus/internal/probe"
 )
 
 // fieldPaths lists every JSON field path of t: struct fields by name, map
@@ -78,6 +82,7 @@ type fullChartValues struct {
 	Store    map[string]any            `json:"store"`
 	Checks   map[string]map[string]any `json:"checks"`
 	Alerting map[string]any            `json:"alerting"`
+	Probes   fullChartProbeValues      `json:"probes"`
 	UI       struct {
 		Enabled bool `json:"enabled"`
 	} `json:"ui"`
@@ -119,6 +124,75 @@ func (v fullChartValues) addStatusConfig(rendered map[string]any) {
 	}
 }
 
+type fullChartProbeValues struct {
+	UserAgent             string                        `json:"userAgent"`
+	MaxConcurrentProbes   int                           `json:"maxConcurrentProbes"`
+	Resolvers             ProbeResolvers                `json:"resolvers"`
+	ServiceAccountTargets []probe.ServiceAccountTarget  `json:"serviceAccountTargets"`
+	Groups                map[string]map[string]any     `json:"groups"`
+	Identities            map[string]any                `json:"identities"`
+	OAuth2                map[string]probe.OAuth2Config `json:"oauth2"`
+}
+
+func (v fullChartProbeValues) config(t *testing.T) Probes {
+	t.Helper()
+	out := Probes{
+		UserAgent: v.UserAgent, MaxConcurrentProbes: v.MaxConcurrentProbes,
+		Resolvers: v.Resolvers, ServiceAccountTargets: v.ServiceAccountTargets,
+		GroupFiles: make([]string, 0, len(v.Groups)),
+		Identities: make(map[string]probe.IdentityFiles, len(v.Identities)),
+		OAuth2:     make(map[string]probe.OAuth2Config, len(v.OAuth2)),
+	}
+	dir := t.TempDir()
+	for name, group := range v.Groups {
+		group["name"] = name
+		data, err := json.Marshal(group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, "probes-"+name+".json")
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.GroupFiles = append(out.GroupFiles, file)
+	}
+	for name := range v.Identities {
+		dir := "/etc/argus/probe-identities/" + name
+		out.Identities[name] = probe.IdentityFiles{
+			CertFile: dir + "/tls.crt",
+			KeyFile:  dir + "/tls.key",
+		}
+	}
+	for name, client := range v.OAuth2 {
+		dir := "/etc/argus/probe-oauth/" + name
+		client.ClientIDFile, client.ClientSecretFile = dir+"/client_id", dir+"/client_secret"
+		out.OAuth2[name] = client
+	}
+	return out
+}
+
+func (v fullChartValues) checkConfig(t *testing.T) map[string]any {
+	t.Helper()
+	checks := map[string]any{}
+	for name, section := range v.Checks {
+		if section["enabled"] != true {
+			t.Fatalf("check %s is not enabled in the full-config values", name)
+		}
+		delete(section, "enabled")
+		switch name {
+		case "hosts":
+			section["privateKeyFile"], section["knownHostsFile"] = "/var/run/argus-ssh/ssh_private_key", "/config/known_hosts"
+		case "pbs":
+			section["tokenFile"], section["caFile"] = "/var/run/argus-pbs/token", "/config/pbs-ca.pem"
+		case "upstreams":
+			section["githubTokenFile"] = "/etc/argus/github/token"
+			section["enabled"] = true
+		}
+		checks[name] = section
+	}
+	return checks
+}
+
 // An edge image must accept every configuration a released chart renders. The
 // released-chart check renders the chart's ci values, so the full-config ci
 // values must set every field the configuration has.
@@ -142,39 +216,36 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	}
 	rendered["state"] = map[string]any{"namespace": "argus", "name": "argus-state"}
 	values.addStatusConfig(rendered)
+	rendered["probes"] = values.Probes.config(t)
 	if values.Store["enabled"] != true {
 		t.Fatal("store is not enabled in the full-config values")
 	}
 	delete(values.Store, "enabled")
 	rendered["store"] = values.Store
-	checks := map[string]any{}
-	for name, section := range values.Checks {
-		if section["enabled"] != true {
-			t.Fatalf("check %s is not enabled in the full-config values", name)
-		}
-		delete(section, "enabled")
-		if name == "hosts" {
-			section["privateKeyFile"], section["knownHostsFile"] = "/var/run/argus-ssh/ssh_private_key", "/config/known_hosts"
-		}
-		if name == "pbs" {
-			section["tokenFile"], section["caFile"] = "/var/run/argus-pbs/token", "/config/pbs-ca.pem"
-		}
-		checks[name] = section
-	}
-	rendered["checks"] = checks
+	rendered["checks"] = values.checkConfig(t)
 	encoded, err := json.Marshal(rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Parse(encoded); err != nil {
+	loaded, err := Parse(encoded)
+	if err != nil {
 		t.Fatal("full-config values do not load:", err)
+	}
+	if !slices.ContainsFunc(loaded.Enabled(), func(check EnabledCheck) bool {
+		return check.Name == checkUpstreams && check.Alerts().AlertUnit == UnitItem
+	}) {
+		t.Fatal("rendered upstream configuration did not enable item alerting")
 	}
 	all, present := map[string]bool{}, map[string]bool{}
 	fieldPaths(reflect.TypeFor[Config](), "", all)
-	presentPaths(reflect.TypeFor[Config](), rendered, "", present)
+	var renderedJSON map[string]any
+	if err := json.Unmarshal(encoded, &renderedJSON); err != nil {
+		t.Fatal(err)
+	}
+	presentPaths(reflect.TypeFor[Config](), renderedJSON, "", present)
 	var missing []string
 	for path := range all {
-		if !present[path] && !pendingUpstreamsChartField(path, checks) {
+		if !present[path] && path != ".checks.upstreams.catalogFile" {
 			missing = append(missing, path)
 		}
 	}
@@ -187,18 +258,12 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	}
 }
 
-// Upstreams has separate config tests pending chart support.
-func pendingUpstreamsChartField(path string, checks map[string]any) bool {
-	_, rendered := checks["upstreams"]
-	return !rendered &&
-		(path == ".checks.upstreams" || strings.HasPrefix(path, ".checks.upstreams."))
-}
-
 // chartManaged are configuration fields the chart sets itself; they are not
 // chart values.
 var chartManaged = map[string]bool{
 	".checks.hosts.privateKeyFile": true, ".checks.hosts.knownHostsFile": true,
 	".checks.pbs.tokenFile": true, ".checks.pbs.caFile": true,
+	".checks.upstreams.githubTokenFile": true, ".checks.upstreams.catalogFile": true,
 }
 
 // matchSchema requires every struct in t to be a closed schema object whose
@@ -267,7 +332,7 @@ func collectFields(typ reflect.Type, path string, want map[string]reflect.Type) 
 			continue
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if !chartManaged[path+"."+name] {
+		if name != "" && name != "-" && !chartManaged[path+"."+name] {
 			want[name] = f.Type
 		}
 	}
@@ -333,12 +398,7 @@ func TestChartSchemaClosesEveryCheckSection(t *testing.T) {
 	wantCount := typ.NumField()
 	for f := range typ.Fields() {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		raw, present := sections[name]
-		if name == "upstreams" && !present {
-			// Chart rendering ships separately from the optional runtime check.
-			wantCount--
-			continue
-		}
+		raw := sections[name]
 		section, ok := raw.(map[string]any)
 		if !ok {
 			t.Errorf("check %s missing from the chart schema", name)
