@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,5 +99,46 @@ func TestUpstreamChecksDefaultToIndependentItemAlerts(t *testing.T) {
 	if a.Alert != "upstream" || a.AlertUnit != UnitItem ||
 		len(a.DependsOn) != 0 || check.UsesKubernetes() {
 		t.Fatal(a, check.UsesKubernetes())
+	}
+}
+
+func TestModeGlobPrecedenceAndNamespacedMutes(t *testing.T) {
+	for pattern, name := range map[string]string{
+		"cronjobs/*": "cronjobs/ns/backup", "pgbackrest/*": "pgbackrest/ns/repo",
+		"longhorn/volumes/*": "longhorn/volumes/ns/pvc",
+	} {
+		if !Match(pattern, name) {
+			t.Fatalf("%q does not match %q", pattern, name)
+		}
+	}
+	a := Alerting{Modes: map[string]string{
+		"*": ModeOn, "*volumes*": ModeOn, "longhorn/*": ModeOff,
+		"longhorn/volumes/*": ModeShadow, "longhorn/volumes/ns/one": ModeOn,
+	}}
+	if got := a.EffectiveMode("longhorn/volumes/ns/two", "longhorn"); got != ModeShadow {
+		t.Fatal(got)
+	}
+	if got := a.EffectiveMode("longhorn/volumes/ns/one", "longhorn"); got != ModeOn {
+		t.Fatal(got)
+	}
+	a.Modes["longhorn"] = ModeOff
+	if got := a.EffectiveMode("longhorn/volumes/ns/two", "longhorn"); got != ModeOff {
+		t.Fatal(got)
+	}
+}
+
+func TestRejectAlertModeLouderThanGate(t *testing.T) {
+	for _, scope := range []string{"pgbackrest", "longhorn/volumes"} {
+		cfg := `{"alerting":{"mode":"shadow","modes":{"` + scope + `":"on","apiserver":"on"}},
+			"checks":{
+				"pgbackrest":{"clusters":[{"namespace":"database","name":"pg","repos":{"repo1":{}}}]},
+				"longhorn":{"namespace":"longhorn-system","maxBackupAgeSeconds":3600,"systemBackupMaxAgeSeconds":3600,"expectedPVCs":["app/data"]}
+			}}`
+		if _, err := Parse(
+			[]byte(cfg),
+		); err == nil ||
+			!strings.Contains(err.Error(), "alert mode exceeds gate apiserver") {
+			t.Fatal(err)
+		}
 	}
 }

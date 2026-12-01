@@ -204,24 +204,52 @@ func (a *Alerting) GroupWait() time.Duration {
 	return duration(*a.GroupWaitSeconds)
 }
 
-// EffectiveMode prefers exact matches, then the first matching glob in lexical order.
-// A route without an override can inherit the check section's mode.
+// EffectiveMode prefers an exact route or check, followed by the glob with
+// the most literal characters. Lexical order breaks ties.
 func (a *Alerting) EffectiveMode(scope, check string) string {
-	patterns := slices.Sorted(maps.Keys(a.Modes))
 	for _, name := range []string{scope, check} {
-		if name == "" {
-			continue
-		}
-		if mode := a.Modes[name]; mode != "" {
+		if mode := a.Modes[name]; name != "" && mode != "" {
 			return mode
 		}
-		for _, pattern := range patterns {
-			if Match(pattern, name) {
-				return a.Modes[pattern]
-			}
+	}
+	var pattern string
+	best := -1
+	for candidate := range a.Modes {
+		if (scope == "" || !Match(candidate, scope)) && (check == "" || !Match(candidate, check)) {
+			continue
+		}
+		score := globSpecificity(candidate)
+		if score > best || score == best && candidate < pattern {
+			pattern, best = candidate, score
 		}
 	}
+	if best >= 0 {
+		return a.Modes[pattern]
+	}
 	return orDefaultString(a.Mode, ModeOff)
+}
+
+func globSpecificity(pattern string) int {
+	score := 0
+	var class, escaped bool
+	for _, char := range pattern {
+		switch {
+		case escaped:
+			if !class {
+				score++
+			}
+			escaped = false
+		case char == '\\':
+			escaped = true
+		case class:
+			class = char != ']'
+		case char == '[':
+			class = true
+		case char != '*' && char != '?':
+			score++
+		}
+	}
+	return score
 }
 
 func (a *Alerting) applyDefaults() {
@@ -236,6 +264,10 @@ func (a *Alerting) applyDefaults() {
 }
 
 func Match(pattern, name string) bool {
+	if strings.Contains(pattern, "*") && strings.Contains(name, "/") {
+		pattern = strings.ReplaceAll(pattern, "/", "\x00")
+		name = strings.ReplaceAll(name, "/", "\x00")
+	}
 	matched, err := path.Match(pattern, name)
 	return err == nil && matched
 }
@@ -243,7 +275,7 @@ func Match(pattern, name string) bool {
 func validGlob(pattern string) bool {
 	_, err := path.Match(pattern, "")
 	return err == nil && pattern != "" && len(pattern) <= 512 &&
-		!strings.ContainsAny(pattern, "\r\n\t")
+		!strings.ContainsAny(pattern, "\x00\r\n\t")
 }
 
 func validMode(mode string) bool { return mode == ModeOff || mode == ModeShadow || mode == ModeOn }
@@ -413,34 +445,84 @@ func (c EnabledCheck) UsesKubernetes() bool {
 	return c.Name != policyHosts && c.Name != "doh" && c.Name != "pbs" && c.Name != checkUpstreams
 }
 
+const (
+	LonghornVolumesRoute        = "longhorn/volumes"
+	LonghornSystemRoute         = "longhorn/system"
+	ExternalSecretsRoute        = "externalsecrets"
+	ClusterExternalSecretsRoute = "clusterexternalsecrets"
+	SecretStoresRoute           = "secretstores"
+	ClusterSecretStoresRoute    = "clustersecretstores"
+)
+
+func (c EnabledCheck) AlertRoutes() []string {
+	switch c.Name {
+	case "longhorn":
+		return []string{LonghornVolumesRoute, LonghornSystemRoute}
+	case ExternalSecretsRoute:
+		return []string{
+			ExternalSecretsRoute, ClusterExternalSecretsRoute,
+			SecretStoresRoute, ClusterSecretStoresRoute,
+		}
+	default:
+		return []string{c.Name}
+	}
+}
+
 func (c *Config) validateAlerting() error {
+	var alerts Alerting
 	if c.Alerting != nil {
-		if err := c.Alerting.validate(); err != nil {
+		alerts = *c.Alerting
+		if err := alerts.validate(); err != nil {
 			return err
 		}
 	}
 	graph := map[string][]string{APIServerGate: nil}
+	gateModes := map[string]int{APIServerGate: modeRank(alerts.EffectiveMode("", ""))}
+	enabled := c.Enabled()
 	policies := builtinPolicies()
-	for _, check := range c.Enabled() {
+	for _, check := range enabled {
 		a := check.Alerts()
 		if err := a.validate(policies); err != nil {
 			return fmt.Errorf("checks.%s: %w", check.Name, err)
 		}
-		if a.Gate != "" {
-			if _, present := graph[a.Gate]; present {
-				return errors.New("duplicate alert gate")
-			}
-			graph[a.Gate] = a.DependsOn
+		if a.Gate == "" {
+			continue
 		}
+		if _, present := graph[a.Gate]; present {
+			return errors.New("duplicate alert gate")
+		}
+		graph[a.Gate] = a.DependsOn
+		rank := modeRank(ModeOn)
+		for _, route := range check.AlertRoutes() {
+			rank = min(rank, modeRank(alerts.EffectiveMode(route, check.Name)))
+		}
+		gateModes[a.Gate] = rank
 	}
-	for _, check := range c.Enabled() {
+	for _, check := range enabled {
 		for _, dep := range check.Alerts().DependsOn {
-			if _, present := graph[dep]; !present {
+			rank, present := gateModes[dep]
+			if !present {
 				return fmt.Errorf("checks.%s: unknown alert gate", check.Name)
+			}
+			for _, route := range check.AlertRoutes() {
+				if modeRank(alerts.EffectiveMode(route, check.Name)) > rank {
+					return fmt.Errorf("checks.%s: alert mode exceeds gate %s", check.Name, dep)
+				}
 			}
 		}
 	}
 	return validateGateGraph(graph)
+}
+
+func modeRank(mode string) int {
+	switch mode {
+	case ModeOn:
+		return 2
+	case ModeShadow:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func (a AlertSettings) validate(policies map[string]Policy) error {

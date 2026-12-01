@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	VolumesRoute = "longhorn/volumes"
-	SystemRoute  = "longhorn/system"
+	VolumesRoute = config.LonghornVolumesRoute
+	SystemRoute  = config.LonghornSystemRoute
 	// TransitionalFor is how long a volume may stay in a non-steady state.
 	transitionalFor = 15 * time.Minute
 )
