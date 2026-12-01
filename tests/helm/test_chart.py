@@ -376,6 +376,14 @@ class ChartTests(unittest.TestCase):
             pins.write_text(pin + "\n")
             check_config(config, data)
 
+    def test_tcp_probe_contains_expectation(self):
+        docs = render_values({"probes": {"groups": {"core": {"items": [{
+            "name": "redis", "kind": "tcp", "resolver": "cluster",
+            "address": "redis-haproxy.redis.svc.cluster.local:6379",
+            "send": "PING\r\n", "expect": {"expectContains": "NOAUTH"},
+        }]}}}})
+        check_config(config_of(docs), config_data(docs))
+
     def test_status_listeners_get_separate_services_and_ingress(self):
         docs = render(values=FULL_CONFIG)
         values = yaml.safe_load(FULL_CONFIG.read_text())

@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -21,7 +22,7 @@ const (
 	dimLatency = "latency"
 
 	reasonRefused = "refused"
-	maxPrefix     = 4 << 10
+	maxReply      = 4 << 10
 )
 
 // Resolver follows net.Resolver's ip, ip4 and ip6 lookup contract.
@@ -34,12 +35,13 @@ type Dialer interface {
 }
 
 type TCPConfig struct {
-	Address      string // host:port
-	IPFamily     string // any, 4 or 6
-	ConnectTo    string
-	Send         string
-	ExpectPrefix string
-	MaxLatencyMs int
+	Address        string // host:port
+	IPFamily       string // any, 4 or 6
+	ConnectTo      string
+	Send           string
+	ExpectPrefix   string
+	ExpectContains string
+	MaxLatencyMs   int
 }
 
 type tcpProbe struct {
@@ -59,8 +61,9 @@ type tcpProbe struct {
 // Resolve reports resolve_failed for lookup errors and no_addresses when the
 // lookup yields no IPs in the requested family. Connect uses connect_failed
 // for other dial errors. Reply uses send_failed for other write errors,
-// reply_failed for other read or deadline errors, and prefix_mismatch for a
-// different or incomplete prefix. Across these stages, recognized network
+// reply_failed for other read or deadline errors, prefix_mismatch for a
+// different or incomplete prefix, and contains_mismatch for a missing
+// substring. Across these stages, recognized network
 // errors use refused, timeout, unreachable or reset. Latency uses
 // latency_exceeded when the successful exchange took longer than its limit.
 func NewTCP(config TCPConfig, resolver Resolver, dialer Dialer) (Probe, error) {
@@ -93,8 +96,8 @@ func newTCPProbe(config TCPConfig) (*tcpProbe, error) {
 	default:
 		return nil, errors.New("invalid tcp ip family")
 	}
-	if len(config.ExpectPrefix) > maxPrefix {
-		return nil, errors.New("tcp prefix exceeds 4096 bytes")
+	if err := validateTCPReply(config.ExpectPrefix, config.ExpectContains); err != nil {
+		return nil, err
 	}
 	if !validLatencyLimit(config.MaxLatencyMs) {
 		return nil, errors.New("invalid tcp latency limit")
@@ -112,6 +115,19 @@ func newTCPProbe(config TCPConfig) (*tcpProbe, error) {
 		return nil, errors.New("tcp address does not match ip family")
 	}
 	return p, nil
+}
+
+func validateTCPReply(prefix, contains string) error {
+	if len(prefix) > maxReply {
+		return errors.New("tcp prefix exceeds 4096 bytes")
+	}
+	if len(contains) > maxReply {
+		return errors.New("tcp substring exceeds 4096 bytes")
+	}
+	if prefix != "" && contains != "" {
+		return errors.New("tcp expectPrefix and expectContains are mutually exclusive")
+	}
+	return nil
 }
 
 func validLatencyLimit(ms int) bool {
@@ -169,7 +185,7 @@ func (p *tcpProbe) run(ctx context.Context, attempt Attempt) map[string]string {
 	}
 	defer func() { _ = conn.Close() }()
 	dimensions[dimConnect] = result.OK
-	if p.config.Send != "" || p.config.ExpectPrefix != "" {
+	if p.config.Send != "" || p.config.ExpectPrefix != "" || p.config.ExpectContains != "" {
 		dimensions[dimReply] = p.reply(ctx, conn)
 		if !result.Healthy(dimensions[dimReply]) {
 			return dimensions
@@ -239,6 +255,9 @@ func (p *tcpProbe) reply(ctx context.Context, conn net.Conn) string {
 			return failureCode(ctx, err, "send_failed")
 		}
 	}
+	if p.config.ExpectContains != "" {
+		return readContains(ctx, conn, []byte(p.config.ExpectContains))
+	}
 	if p.config.ExpectPrefix == "" {
 		return result.OK
 	}
@@ -246,7 +265,7 @@ func (p *tcpProbe) reply(ctx context.Context, conn net.Conn) string {
 }
 
 func readPrefix(ctx context.Context, conn net.Conn, prefix string) string {
-	var buf [maxPrefix]byte
+	var buf [maxReply]byte
 	for prefix != "" {
 		n, err := conn.Read(buf[:len(prefix)])
 		if !strings.HasPrefix(prefix, string(buf[:n])) {
@@ -264,6 +283,25 @@ func readPrefix(ctx context.Context, conn net.Conn, prefix string) string {
 		}
 	}
 	return result.OK
+}
+
+func readContains(ctx context.Context, conn net.Conn, needle []byte) string {
+	var buf [maxReply]byte
+	for end := 0; end < len(buf); {
+		start := max(0, end-len(needle)+1)
+		n, err := conn.Read(buf[end:])
+		end += n
+		if bytes.Contains(buf[start:end], needle) {
+			return result.OK
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return failureCode(ctx, err, "reply_failed")
+		}
+	}
+	return "contains_mismatch"
 }
 
 func failureCode(ctx context.Context, err error, fallback string) string {

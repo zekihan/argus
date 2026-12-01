@@ -207,7 +207,7 @@ maintained by hand.
 | Kind | Dimensions | Expectations |
 |---|---|---|
 | `http` | `resolve`, `connect`, `tls`, `certificate`, `auth`, `status`, `body`, `latency` | `status` (list), `body` assertions, `maxLatencyMs`, `certMinDays`, `tls: client_cert_required`, `redirects` |
-| `tcp` | `resolve`, `connect`, `reply`, `latency` | optional `send` and `expectPrefix` (up to 4 KiB read) |
+| `tcp` | `resolve`, `connect`, `reply`, `latency` | optional `send` and either `expectPrefix` or `expectContains` (up to 4 KiB read) |
 | `tls` | `resolve`, `connect`, `tls`, `certificate`, `latency` | `certMinDays` |
 | `dns` | `connect`, `rcode`, `answer`, `latency` | `server`, `protocol` (`udp`, falling back to TCP on truncation, or `tcp`), `name`, `type` (`A`, `AAAA`), `answers` (`exact` or `allowed`) |
 | `ssh` | `resolve`, `connect`, `host_key`, `latency` | the host key matches the reviewed `known_hosts` entry (bare `host` on 22, `[host]:port` otherwise) |
@@ -215,6 +215,10 @@ maintained by hand.
 
 A dimension that doesn't apply (no TLS on plain HTTP, `resolve` with `connectTo`, no latency
 expectation) is `n/a`.
+
+A TCP probe can use `expectContains` to match a case-sensitive substring anywhere in the first
+4 KiB of the reply. The Redis probe sends `PING\r\n` and sets `expectContains: NOAUTH` to
+preserve the frozen Gatus assertion `pat(*NOAUTH*)`.
 
 **`http`.**
 - Methods `GET`, `HEAD` and `POST` (optional fixed body).

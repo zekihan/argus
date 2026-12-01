@@ -107,15 +107,16 @@ type ProbeAuth struct {
 }
 
 type ProbeExpect struct {
-	Status       []int                 `json:"status,omitempty"`
-	Body         []probe.BodyAssertion `json:"body,omitempty"`
-	MaxLatencyMs int                   `json:"maxLatencyMs,omitempty"`
-	CertMinDays  int                   `json:"certMinDays,omitempty"`
-	TLS          string                `json:"tls,omitempty"`
-	ExpectPrefix string                `json:"expectPrefix,omitempty"`
-	Answers      *ProbeAnswers         `json:"answers,omitempty"`
-	MinDays      int                   `json:"minDays,omitempty"`
-	Nameservers  []string              `json:"nameservers,omitempty"`
+	Status         []int                 `json:"status,omitempty"`
+	Body           []probe.BodyAssertion `json:"body,omitempty"`
+	MaxLatencyMs   int                   `json:"maxLatencyMs,omitempty"`
+	CertMinDays    int                   `json:"certMinDays,omitempty"`
+	TLS            string                `json:"tls,omitempty"`
+	ExpectPrefix   string                `json:"expectPrefix,omitempty"`
+	ExpectContains string                `json:"expectContains,omitempty"`
+	Answers        *ProbeAnswers         `json:"answers,omitempty"`
+	MinDays        int                   `json:"minDays,omitempty"`
+	Nameservers    []string              `json:"nameservers,omitempty"`
 }
 
 type ProbeAnswers struct {
@@ -487,7 +488,7 @@ var probeKinds = map[string]kindFields{
 		"url method body headers redirects identity auth nonjson cafile servername control",
 		"status body maxlatencyms certmindays tls",
 	},
-	"tcp":       {"address send", "expectprefix maxlatencyms"},
+	"tcp":       {"address send", "expectprefix expectcontains maxlatencyms"},
 	"tls":       {"address cafile servername", "certmindays maxlatencyms"},
 	probeDNS:    {"server protocol queryname type", "answers maxlatencyms"},
 	"ssh":       {"address knownhostsfile", "maxlatencyms"},
@@ -692,8 +693,13 @@ func (r probeResources) build(i ProbeItem) (probe.Probe, error) {
 		return r.http(i, tls, resolver)
 	case "tcp":
 		return probe.NewTCP(probe.TCPConfig{
-			Address: i.Address, IPFamily: i.IPFamily, ConnectTo: i.ConnectTo,
-			Send: i.Send, ExpectPrefix: i.Expect.ExpectPrefix, MaxLatencyMs: i.Expect.MaxLatencyMs,
+			Address:        i.Address,
+			IPFamily:       i.IPFamily,
+			ConnectTo:      i.ConnectTo,
+			Send:           i.Send,
+			ExpectPrefix:   i.Expect.ExpectPrefix,
+			ExpectContains: i.Expect.ExpectContains,
+			MaxLatencyMs:   i.Expect.MaxLatencyMs,
 		}, resolver, nil)
 	case "tls":
 		return probe.NewTLS(probe.TLSConfig{

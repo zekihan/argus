@@ -101,12 +101,14 @@ func serveTCP(listener net.Listener, send, reply string) error {
 
 func TestTCPLoopback(t *testing.T) {
 	for _, tt := range []struct {
-		name, send, prefix, reply, wantReply string
+		name, send, prefix, contains, reply, wantReply string
 	}{
 		{name: "connect only", wantReply: result.NA},
 		{name: "send only", send: "ping", wantReply: result.OK},
 		{name: "prefix only", prefix: "pong", reply: "pong!", wantReply: result.OK},
 		{name: "request and reply", send: "ping", prefix: "pong", reply: "pong!", wantReply: result.OK},
+		{name: "redis", send: "PING\r\n", contains: "NOAUTH", reply: "-ERR NOAUTH Authentication required.\r\n", wantReply: result.OK},
+		{name: "missing substring", contains: "NOAUTH", reply: "+PONG\r\n", wantReply: "contains_mismatch"},
 		{name: "mismatch", send: "ping", prefix: "pong", reply: "wrong", wantReply: "prefix_mismatch"},
 		{name: "short reply", prefix: "pong", reply: "po", wantReply: "prefix_mismatch"},
 	} {
@@ -119,7 +121,11 @@ func TestTCPLoopback(t *testing.T) {
 				}
 			}()
 			check := buildTCP(t, TCPConfig{
-				Address: listener.Addr().String(), Send: tt.send, ExpectPrefix: tt.prefix,
+				Address: listener.Addr().
+					String(),
+				Send:           tt.send,
+				ExpectPrefix:   tt.prefix,
+				ExpectContains: tt.contains,
 			}, nil, nil)
 			want := tcpDimensions()
 			want[dimConnect], want[dimReply] = result.OK, tt.wantReply
@@ -268,7 +274,7 @@ func TestTCPReplyCancellationAndTimeout(t *testing.T) {
 }
 
 func TestTCPPayloadBound(t *testing.T) {
-	prefix := strings.Repeat("a", maxPrefix)
+	prefix := strings.Repeat("a", maxReply)
 	const tail = "unread bytes"
 	reader := strings.NewReader(prefix + tail)
 	config := TCPConfig{Address: "192.0.2.1:1234", ExpectPrefix: prefix}
@@ -282,6 +288,39 @@ func TestTCPPayloadBound(t *testing.T) {
 	config.ExpectPrefix += "a"
 	if _, err := NewTCP(config, nil, dial); err == nil {
 		t.Error("accepted a prefix longer than 4096 bytes")
+	}
+}
+
+func TestTCPContainsAcrossReadsWithinLimit(t *testing.T) {
+	const needle = "NOAUTH"
+	for _, tc := range []struct {
+		name    string
+		padding int
+		want    string
+	}{
+		{"ends at limit", maxReply - len(needle), result.OK},
+		{"crosses limit", maxReply - len(needle) + 1, "contains_mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := strings.NewReader(strings.Repeat("a", tc.padding) + "NO")
+			last := strings.NewReader("AUTH" + strings.Repeat("z", maxReply))
+			dial := dialFunc(func(context.Context, string, string) (net.Conn, error) {
+				return &testConn{Reader: io.MultiReader(first, last)}, nil
+			})
+			cfg := TCPConfig{Address: "192.0.2.1:1234", ExpectContains: needle}
+			got := evaluateTCP(t, buildTCP(t, cfg, nil, dial))
+			if got[dimReply] != tc.want || first.Len()+last.Len() != tc.padding+len(needle) {
+				t.Fatalf("reply %v, unread bytes %d", got[dimReply], first.Len()+last.Len())
+			}
+		})
+	}
+	for _, cfg := range []TCPConfig{
+		{Address: "192.0.2.1:1234", ExpectContains: strings.Repeat("a", maxReply+1)},
+		{Address: "192.0.2.1:1234", ExpectContains: needle, ExpectPrefix: "-"},
+	} {
+		if _, err := NewTCP(cfg, nil, nil); err == nil {
+			t.Error("accepted an invalid reply expectation")
+		}
 	}
 }
 
