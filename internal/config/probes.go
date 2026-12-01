@@ -626,9 +626,6 @@ func (i *ProbeItem) linkInternet(targets []probe.ServiceAccountTarget) error {
 }
 
 func (i *ProbeItem) internetPath(targets []probe.ServiceAccountTarget) bool {
-	if i.Resolver == "cluster" {
-		return false
-	}
 	target := i.dialHost(targets)
 	if addr, err := netip.ParseAddr(target); err == nil {
 		addr = addr.Unmap()

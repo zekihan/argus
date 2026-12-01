@@ -409,8 +409,9 @@ with a reason. Argus needs no HTTPRoute RBAC for it. Of today's 11 uncovered hos
 
 - `internet`: TCP connects to two configured resolvers (1.1.1.1:53, 9.9.9.9:53) every 60 s; healthy
   if either answers. A probe depends on it only when its path does: when it resolves through the
-  public resolvers, or targets a public IP literal. A LAN IP literal or `resolver: cluster` never
-  depends on it. It pages with the `ingress` policy.
+  public resolvers, or dials a public IP literal regardless of resolver setting. LAN IP literals
+  and names resolved through cluster DNS have no internet dependency. The gate pages with the
+  `ingress` policy.
 - `apiserver`: the existing process result. Every Kubernetes collection depends on it, so an API,
   token or RBAC-wide failure pages once, as the `argus` gate does today. It pages with the `fast`
   policy.

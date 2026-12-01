@@ -43,6 +43,8 @@ func TestProbeDefaultsOverrideAndInternetPaths(t *testing.T) {
 		    {"name":"lan-gate","address":"10.0.0.1:443","gate":"lan-gate","dependsOn":[]},
 		    {"name":"public-resolver","address":"public.example.com:443","expect":{"expectPrefix":"pong"}},
 		    {"name":"cluster-resolver","address":"8.8.8.8:443","resolver":"cluster"},
+		    {"name":"cluster-name","address":"lan.cluster.local:443","resolver":"cluster"},
+		    {"name":"cluster-ip","address":"192.168.1.2:443","resolver":"cluster"},
 		    {"name":"system-resolver","address":"public.example.com:443","resolver":"system"},
 		    {"name":"public-ip","address":"8.8.8.8:443","resolver":"system"},
 		    {"name":"public-override","address":"lan.cluster.local:443","connectTo":"2606:4700::1"},
@@ -56,7 +58,13 @@ func TestProbeDefaultsOverrideAndInternetPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantInternet := []string{"public-ip", "public-override", "public-resolver", "example"}
+	wantInternet := []string{
+		"cluster-resolver",
+		"public-ip",
+		"public-override",
+		"public-resolver",
+		"example",
+	}
 	var gotInternet []string
 	for _, group := range cfg.Probes.Groups() {
 		for _, item := range group.Items {
