@@ -1738,6 +1738,87 @@
               "type": "string"
             }
           }
+        },
+        "upstreams": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              },
+              "uniqueItems": true
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "collectionTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "maxSampleAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "catalog": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "repository": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+                  },
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "staleAfterDays": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "private": {
+                    "type": "boolean"
+                  },
+                  "updateOwner": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "comment": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "repository"
+                ]
+              }
+            }
+          },
+          "required": [
+            "enabled"
+          ]
         }
       }
     },
@@ -1848,9 +1929,279 @@
           "items": {
             "type": "object"
           }
+        },
+        "probeEgress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "to": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "minProperties": 1
+                },
+                "minItems": 1
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "protocol": {
+                      "enum": [
+                        "TCP",
+                        "UDP"
+                      ]
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "protocol",
+                    "port"
+                  ]
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "to",
+              "ports"
+            ]
+          }
         }
       },
       "additionalProperties": false
+    },
+    "upstreams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "secretKey": {
+          "$ref": "#/definitions/secretKey"
+        }
+      }
+    },
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "startup": {
+          "$ref": "#/definitions/kubeProbeTiming"
+        },
+        "liveness": {
+          "$ref": "#/definitions/kubeProbeTiming"
+        },
+        "readiness": {
+          "$ref": "#/definitions/kubeProbeTiming"
+        },
+        "userAgent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "maxConcurrentProbes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "resolvers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "public": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "internet": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        "groups": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "defaults": {
+                  "$ref": "#/definitions/probeDefaults"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/probeItem"
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "items"
+              ]
+            }
+          }
+        },
+        "identities": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "existingSecret": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                },
+                "certKey": {
+                  "$ref": "#/definitions/secretKey"
+                },
+                "keyKey": {
+                  "$ref": "#/definitions/secretKey"
+                }
+              },
+              "required": [
+                "existingSecret"
+              ]
+            }
+          }
+        },
+        "oauth2": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9](?:[a-z0-9-]{0,50}[a-z0-9])?$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "existingSecret": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                },
+                "clientIDKey": {
+                  "$ref": "#/definitions/secretKey"
+                },
+                "clientSecretKey": {
+                  "$ref": "#/definitions/secretKey"
+                },
+                "tokenURL": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "allowedURLs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                },
+                "caFile": {
+                  "type": "string",
+                  "pattern": "^/[^\\x00]+$"
+                }
+              },
+              "required": [
+                "existingSecret",
+                "tokenURL",
+                "allowedURLs"
+              ]
+            }
+          }
+        },
+        "serviceAccountTargets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "origin": {
+                "type": "string",
+                "minLength": 1
+              },
+              "dial": {
+                "type": "string",
+                "minLength": 1
+              },
+              "san": {
+                "type": "string",
+                "minLength": 1
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "origin",
+              "dial",
+              "san",
+              "path"
+            ]
+          }
+        },
+        "caBundle": {
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 0
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "existingConfigMap": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                },
+                "key": {
+                  "$ref": "#/definitions/secretKey"
+                }
+              },
+              "required": [
+                "existingConfigMap"
+              ]
+            }
+          ]
+        }
+      }
     }
   },
   "definitions": {
@@ -1879,6 +2230,324 @@
         "quick",
         "domain",
         "upstream"
+      ]
+    },
+    "probeAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "equals": {},
+        "notEquals": {},
+        "contains": {},
+        "oneOf": {
+          "type": "array",
+          "items": {},
+          "minItems": 1
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "maxAgeSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "probeItem": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/probeFields"
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    },
+    "kubeProbeTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initialDelaySeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "periodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "successThreshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "probeFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "http",
+            "tcp",
+            "tls",
+            "dns",
+            "ssh",
+            "domain"
+          ]
+        },
+        "intervalSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 31622400
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 31622400
+        },
+        "resolver": {
+          "enum": [
+            "public",
+            "cluster",
+            "system"
+          ]
+        },
+        "ipFamily": {
+          "enum": [
+            "any",
+            "4",
+            "6"
+          ]
+        },
+        "connectTo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gate": {
+          "$ref": "#/definitions/alertGate"
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/alertGate"
+          },
+          "uniqueItems": true
+        },
+        "alert": {
+          "$ref": "#/definitions/alertPolicy"
+        },
+        "control": {
+          "$ref": "#/definitions/alertGate"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "method": {
+          "enum": [
+            "GET",
+            "HEAD",
+            "POST"
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "redirects": {
+          "enum": [
+            "follow",
+            "none"
+          ]
+        },
+        "identity": {
+          "$ref": "#/definitions/alertGate"
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "oauth2": {
+              "$ref": "#/definitions/alertGate"
+            },
+            "bearerFile": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "serviceAccount": {
+              "enum": [
+                true
+              ]
+            }
+          }
+        },
+        "nonJSON": {
+          "enum": [
+            "allow"
+          ]
+        },
+        "caFile": {
+          "type": "string",
+          "pattern": "^/[^\\x00]+$"
+        },
+        "serverName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "send": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocol": {
+          "enum": [
+            "udp",
+            "tcp"
+          ]
+        },
+        "queryName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "A",
+            "AAAA"
+          ]
+        },
+        "knownHostsFile": {
+          "type": "string",
+          "pattern": "^/[^\\x00]+$"
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseURL": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expect": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              },
+              "uniqueItems": true
+            },
+            "body": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/probeAssertion"
+              }
+            },
+            "maxLatencyMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "certMinDays": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tls": {
+              "enum": [
+                "client_cert_required"
+              ]
+            },
+            "expectPrefix": {
+              "type": "string"
+            },
+            "answers": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "exact": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1
+                },
+                "allowed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1
+                }
+              }
+            },
+            "minDays": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "nameservers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        "name": {
+          "$ref": "#/definitions/alertGate"
+        }
+      }
+    },
+    "probeDefaults": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/probeFields"
+        },
+        {
+          "not": {
+            "required": [
+              "name"
+            ]
+          }
+        }
       ]
     }
   }

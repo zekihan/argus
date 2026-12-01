@@ -24,11 +24,13 @@ const (
 	UnitItem       = "item"
 	APIServerGate  = "apiserver"
 
+	policyAccess       = "access"
 	policyHosts        = "hosts"
 	policyCluster      = "cluster"
 	policyCertificates = "certificates"
 	policyBackups      = "backups"
 	policyUpstream     = "upstream"
+	policyDomain       = "domain"
 	checkUpstreams     = "upstreams"
 )
 
@@ -166,14 +168,14 @@ func builtinPolicies() map[string]Policy {
 		"ingress":          policy(3*time.Minute, 2*time.Minute),
 		"fast":             policy(3*time.Minute, 2*time.Minute),
 		"service":          policy(5*time.Minute, 3*time.Minute),
-		"access":           policy(10*time.Minute, 5*time.Minute),
+		policyAccess:       policy(10*time.Minute, 5*time.Minute),
 		policyHosts:        policy(15*time.Minute, 10*time.Minute),
 		policyCluster:      policy(10*time.Minute, 5*time.Minute),
 		policyCertificates: policy(time.Hour, 10*time.Minute),
 		policyBackups:      backups,
 		"cronjobs":         policy(5*time.Minute, 0),
 		"quick":            policy(time.Minute, 0),
-		"domain":           policy(time.Hour, 0),
+		policyDomain:       policy(time.Hour, 0),
 		"upstream":         upstream,
 	}
 }
@@ -332,7 +334,7 @@ func (a *Alerting) validateMessages() error {
 func validStatusURL(value string) bool {
 	u, err := url.Parse(value)
 	return err == nil && len(value) <= 1024 && u.User == nil && u.Hostname() != "" &&
-		(u.Scheme == "https" || u.Scheme == "http")
+		(u.Scheme == schemeHTTPS || u.Scheme == schemeHTTP)
 }
 
 func (a *Alerting) validateWindows() error {
@@ -476,42 +478,81 @@ func (c *Config) validateAlerting() error {
 			return err
 		}
 	}
+	subjects, err := c.alertGraphSubjects(alerts)
+	if err != nil {
+		return err
+	}
+	global := modeRank(alerts.EffectiveMode("", ""))
 	graph := map[string][]string{APIServerGate: nil}
-	gateModes := map[string]int{APIServerGate: modeRank(alerts.EffectiveMode("", ""))}
-	enabled := c.Enabled()
-	policies := builtinPolicies()
-	for _, check := range enabled {
-		a := check.Alerts()
-		if err := a.validate(policies); err != nil {
-			return fmt.Errorf("checks.%s: %w", check.Name, err)
-		}
-		if a.Gate == "" {
+	gateModes := map[string]int{APIServerGate: global}
+	if len(c.Probes.Groups()) != 0 {
+		graph[InternetGate] = nil
+		gateModes[InternetGate] = global
+	}
+	for _, subject := range subjects {
+		if subject.gate == "" {
 			continue
 		}
-		if _, present := graph[a.Gate]; present {
+		if _, present := graph[subject.gate]; present {
 			return errors.New("duplicate alert gate")
 		}
-		graph[a.Gate] = a.DependsOn
-		rank := modeRank(ModeOn)
-		for _, route := range check.AlertRoutes() {
-			rank = min(rank, modeRank(alerts.EffectiveMode(route, check.Name)))
-		}
-		gateModes[a.Gate] = rank
+		graph[subject.gate] = subject.deps
+		gateModes[subject.gate] = subject.mode
 	}
-	for _, check := range enabled {
-		for _, dep := range check.Alerts().DependsOn {
-			rank, present := gateModes[dep]
-			if !present {
-				return fmt.Errorf("checks.%s: unknown alert gate", check.Name)
-			}
-			for _, route := range check.AlertRoutes() {
-				if modeRank(alerts.EffectiveMode(route, check.Name)) > rank {
-					return fmt.Errorf("checks.%s: alert mode exceeds gate %s", check.Name, dep)
-				}
-			}
+	for _, subject := range subjects {
+		if err := subject.validateDependencies(gateModes); err != nil {
+			return err
 		}
 	}
 	return validateGateGraph(graph)
+}
+
+func (c *Config) alertGraphSubjects(alerts Alerting) ([]alertGraphSubject, error) {
+	var subjects []alertGraphSubject
+	policies := builtinPolicies()
+	for _, check := range c.Enabled() {
+		a := check.Alerts()
+		if err := a.validate(policies); err != nil {
+			return nil, fmt.Errorf("checks.%s: %w", check.Name, err)
+		}
+		minimum := modeRank(ModeOn)
+		for _, route := range check.AlertRoutes() {
+			mode := modeRank(alerts.EffectiveMode(route, check.Name))
+			minimum = min(minimum, mode)
+			subjects = append(subjects, alertGraphSubject{route, "", a.DependsOn, mode})
+		}
+		if a.Gate != "" {
+			subjects = append(subjects, alertGraphSubject{check.Name, a.Gate, a.DependsOn, minimum})
+		}
+	}
+	for _, group := range c.Probes.Groups() {
+		mode := modeRank(alerts.EffectiveMode(group.Route(), ProbeScope))
+		for _, item := range group.Items {
+			subjects = append(subjects, alertGraphSubject{
+				group.Route() + "/" + item.Name, item.Gate, item.DependsOn, mode,
+			})
+		}
+	}
+	return subjects, nil
+}
+
+type alertGraphSubject struct {
+	name, gate string
+	deps       []string
+	mode       int
+}
+
+func (s alertGraphSubject) validateDependencies(gates map[string]int) error {
+	for _, dep := range s.deps {
+		rank, present := gates[dep]
+		if !present {
+			return fmt.Errorf("%s: unknown alert gate", s.name)
+		}
+		if s.mode > rank {
+			return fmt.Errorf("%s: alert mode exceeds gate %s", s.name, dep)
+		}
+	}
+	return nil
 }
 
 func modeRank(mode string) int {

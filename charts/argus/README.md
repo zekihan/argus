@@ -58,8 +58,15 @@ networkPolicy:
 | `public.enabled` | false; serve `/watchdog` on `<fullname>-public:8081`; requires `store.enabled` |
 | `config.*` | global poll interval, sample lifetime, request and collection timeouts |
 | `config.metricsAddress` | `:9090`, the internal Prometheus listener (`/metrics`); empty disables it; never routed through the ingress |
-| `checks.<name>.enabled` | false; every other key is the check's configuration section |
+| `checks.<name>.enabled` | false; remaining keys configure the check |
 | `checks.<name>.alert`, `alertUnit`, `dependsOn`, `gate` | built-in policy, `collection` or `item` alert unit, dependency gate names, and the gate provided by this check |
+| `probes.groups` | empty by default. Each group supplies `defaults` and `items` |
+| `probes.userAgent`, `maxConcurrentProbes`, `resolvers` | HTTP User-Agent, worker count, and separate public DNS and internet gate endpoint lists |
+| `probes.identities`, `oauth2` | named client certificate and OAuth client Secret references |
+| `probes.serviceAccountTargets`, `caBundle` | exact Kubernetes `/readyz` targets and optional additional CA bundle ConfigMap |
+| `checks.upstreams.catalog` | inline repository entries for the upstream check |
+| `upstreams.existingSecret`, `secretKey` | GitHub token Secret required for monitored public GitHub entries. The key defaults to `token` |
+| `networkPolicy.probeEgress` | additive target and port rules for probe groups and upstreams |
 | `serviceAccount.*`, `rbac.create` | dedicated account; RBAC from enabled checks |
 | `networkPolicy.*` | ingress TCP 8443 from `ingressFrom`; egress to `apiPeers`, DNS, and TCP to each host (IPv4 addresses are derived, others need `sshPeers`) |
 | `networkPolicy.uiIngressFrom`, `publicIngressFrom` | peers for TCP 8080 and 8081 when the respective listener is enabled; empty lists grant no access through this policy |
@@ -147,6 +154,44 @@ example Secret names, check inventory and ingress peers. `make chart-test` check
 the rendered configuration with the local binary. `make container-test` uses
 Docker, Helm and Python with `tests/helm/requirements.txt` to validate the same
 render with the candidate image and fixture volume contents.
+
+## Configure scheduled probe groups and upstreams
+
+Set `probes.groups.<name>.items` to enable a group. Items inherit group defaults
+field by field, including individual expectations. An item list replaces the
+corresponding default list. The chart projects each group to
+`/config/probes-<name>.json`, and a group change updates the pod checksum.
+`serve -check-config` validates every group, reference and dependency before
+startup. Argus exposes `/v1/probes/<group>` and `/v1/probes/<group>/<item>`.
+Each item evaluates its own incident policy, and SQLite retains every attempt.
+
+- Set `probes.identities.<name>.existingSecret` for a client certificate. The
+  Secret keys default to `tls.crt` and `tls.key`.
+- Set `probes.oauth2.<name>.existingSecret`, `tokenURL` and `allowedURLs` for an
+  OAuth client. `clientIDKey` and `clientSecretKey` default to `client_id` and
+  `client_secret`.
+- A service-account probe selects a `probes.serviceAccountTargets` entry with
+  `origin`, `dial`, `san` and `path: /readyz`. It uses the pod's existing
+  projected token and CA.
+- Set `probes.caBundle.existingConfigMap` and optionally `key` for internal
+  HTTPS trust. Reference `/etc/argus/probe-ca/ca.crt` from the probe's
+  `caFile`.
+- For an SSH probe, put its reviewed key in `ssh.knownHosts`. The probe uses
+  the mounted file at `/config/known_hosts` by default.
+
+With NetworkPolicy enabled, put each destination and port pair into
+`networkPolicy.probeEgress` as a Kubernetes egress rule containing `to` and
+`ports`. Grant TCP 53 to each configured public and internet resolver, the
+configured HTTPS destinations and ports, and the vmauth proxy port for the
+pipeline group. `ci/full-config-values.yaml` exercises those rules with
+documentation addresses and shows HTTP JSON assertions for successful and
+empty VictoriaMetrics query results.
+
+Enable `checks.upstreams` and set its `catalog` to monitor repositories.
+Upstreams default to one incident per repository. The rendered ConfigMap
+contains the catalog and file paths for credentials. Kubernetes mounts the
+credential values from the named Secrets. Use `alerting.modes` to stage
+`probes/*` and `upstreams` in shadow independently of existing collections.
 
 ## Compatibility
 

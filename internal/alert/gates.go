@@ -14,10 +14,11 @@ const (
 )
 
 type gate struct {
-	dependsOn, routes []string
-	ready             bool
-	state             gateState
-	flap              *Incident
+	dependsOn []string
+	members   []Key
+	ready     bool
+	state     gateState
+	flap      *Incident
 }
 
 type gateState struct {
@@ -124,31 +125,42 @@ func (e *Engine) awaitingGate(c *collectionState, at time.Time) bool {
 }
 
 func (e *Engine) gateGap(g *gate) time.Duration {
-	return resumeGap(e.collections[g.routes[0]].Interval)
+	return resumeGap(e.subjectCollection(g.members[0]).Interval)
 }
 
 func (e *Engine) resolveGatePaths() {
 	for _, c := range e.collections {
-		all := make(map[string]bool)
-		var add func([]string)
-		add = func(deps []string) {
-			for _, name := range deps {
-				if all[name] {
-					continue
-				}
-				all[name] = true
-				if g := e.gates[name]; g != nil {
-					add(g.dependsOn)
-				}
-			}
+		c.DependsOn = e.gatePath(c.DependsOn)
+		if c.ItemSettings != nil {
+			c.ItemSettings = maps.Clone(c.ItemSettings)
 		}
-		add(c.DependsOn)
-		c.DependsOn = slices.Sorted(maps.Keys(all))
+		for name, item := range c.ItemSettings {
+			item.DependsOn = e.gatePath(item.DependsOn)
+			c.ItemSettings[name] = item
+		}
 	}
 }
 
+func (e *Engine) gatePath(deps []string) []string {
+	all := make(map[string]bool)
+	var add func([]string)
+	add = func(deps []string) {
+		for _, name := range deps {
+			if all[name] {
+				continue
+			}
+			all[name] = true
+			if g := e.gates[name]; g != nil {
+				add(g.dependsOn)
+			}
+		}
+	}
+	add(deps)
+	return slices.Sorted(maps.Keys(all))
+}
+
 func (e *Engine) gateAge(g *gate) time.Duration {
-	return e.collections[g.routes[0]].MaxAge
+	return e.subjectCollection(g.members[0]).MaxAge
 }
 
 // generation returns the latest recovery boundary of every ancestor. Once a
@@ -187,10 +199,17 @@ func (e *Engine) observeGate(name string, healthy bool, at time.Time) {
 	e.saveGate(name, g)
 	if recovered && e.queue != nil {
 		producers := make(map[string]bool)
-		for _, dependent := range e.collections {
-			if dependent.enabled() && slices.Contains(dependent.DependsOn, name) &&
-				dependent.Producer != "" {
-				producers[dependent.Producer] = true
+		for _, c := range e.collections {
+			if !c.enabled() {
+				continue
+			}
+			if slices.Contains(c.DependsOn, name) && c.Producer != "" {
+				producers[c.Producer] = true
+			}
+			for _, item := range c.ItemSettings {
+				if slices.Contains(item.DependsOn, name) && item.Producer != "" {
+					producers[item.Producer] = true
+				}
 			}
 		}
 		e.queue(slices.Sorted(maps.Keys(producers))...)
@@ -202,14 +221,18 @@ func (e *Engine) flap(ctx context.Context, name string, at time.Time) {
 	if g == nil {
 		return
 	}
-	routes := slices.Clone(g.routes)
-	slices.Sort(routes)
-	c := e.collections[routes[0]]
+	key := g.members[0]
+	for _, member := range g.members[1:] {
+		if member.Collection < key.Collection {
+			key = member
+		}
+	}
+	c := e.subjectCollection(key)
 	if g.flap == nil {
 		if !g.recoveredTwice() || e.gateHasIncident(g) || !c.enabled() {
 			return
 		}
-		s := c.subject("")
+		s := c.subject(key.Item)
 		i := s.current
 		if i == nil {
 			i = e.newIncident(s, c, at)
@@ -226,14 +249,22 @@ func (e *Engine) flap(ctx context.Context, name string, at time.Time) {
 	g.flap.Last = at
 	e.mark(g.flap)
 	if g.stable() {
-		e.close(ctx, c.subject(""), g.flap, at, "healthy")
+		e.close(ctx, c.subject(key.Item), g.flap, at, "healthy")
 		g.flap = nil
 	}
 }
 
 func (e *Engine) gateHasIncident(g *gate) bool {
-	for _, route := range g.routes {
-		for _, s := range e.collections[route].subjects {
+	for _, key := range g.members {
+		c := e.collections[key.Collection]
+		if key.Item != "" {
+			if s := c.subjects[key.Item]; s != nil && s.current != nil &&
+				!s.current.Fired.IsZero() {
+				return true
+			}
+			continue
+		}
+		for _, s := range c.subjects {
 			if i := s.current; i != nil && !i.Fired.IsZero() {
 				return true
 			}

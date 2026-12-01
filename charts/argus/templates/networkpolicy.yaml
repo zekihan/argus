@@ -65,6 +65,11 @@ spec:
       ports:
         - {port: {{ .port }}, protocol: TCP}
     {{- end }}
+    {{- if or .Values.probes.groups .Values.checks.upstreams.enabled }}
+    {{- with $np.probeEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- end }}
     {{- with $np.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

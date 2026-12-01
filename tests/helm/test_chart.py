@@ -47,16 +47,32 @@ def kind(docs, name):
     return [d for d in docs if d["kind"] == name]
 
 
+def config_data(docs):
+    return next(d["data"] for d in kind(docs, "ConfigMap") if "config.json" in d["data"])
+
+
 def config_of(docs):
-    cm = next(d for d in kind(docs, "ConfigMap") if "config.json" in d["data"])
-    return json.loads(cm["data"]["config.json"])
+    return json.loads(config_data(docs)["config.json"])
 
 
-def check_config(config):
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as f:
-        json.dump(config, f)
-        f.flush()
-        result = subprocess.run([str(ROOT / "dist/argus"), "serve", "-config", f.name, "-check-config"], text=True, capture_output=True)
+def check_config(config, data=None):
+    config = copy.deepcopy(config)
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        probes = config.get("probes", {})
+        if "groupFiles" in probes:
+            paths = []
+            for path in probes["groupFiles"]:
+                source = Path(path)
+                assert source.parent == Path("/config")
+                target = directory / source.name
+                target.write_text(data[source.name])
+                paths.append(str(target))
+            probes["groupFiles"] = paths
+        path = directory / "config.json"
+        path.write_text(json.dumps(config))
+        result = subprocess.run([str(ROOT / "dist/argus"), "serve", "-config", str(path), "-check-config"],
+                                text=True, capture_output=True)
         if result.returncode != 0:
             raise AssertionError(result.stderr)
 
@@ -87,7 +103,11 @@ def check_container_config(image):
             directory = Path(tmp) / volume["name"]
             directory.mkdir(mode=0o755)
             if "configMap" in volume:
-                data = config_maps[volume["configMap"]["name"]]
+                source = volume["configMap"]
+                if "items" in source:
+                    data = {item["path"]: f"chart-validation-{item['key']}\n" for item in source["items"]}
+                else:
+                    data = config_maps[source["name"]]
             else:
                 data = {item["path"]: f"chart-validation-{volume['name']}-{item['path']}\n"
                         for item in volume["secret"]["items"]}
@@ -219,7 +239,7 @@ class ChartTests(unittest.TestCase):
         config = config_of(docs)
         self.assertEqual(config["checks"], {})
         self.assertEqual(config["state"], {"namespace": "argus", "name": "argus-state"})
-        for section in ("store", "alerting", "uiAddress", "publicAddress", "accessControl"):
+        for section in ("store", "alerting", "uiAddress", "publicAddress", "accessControl", "probes"):
             self.assertNotIn(section, config)
         self.assertFalse(kind(docs, "PersistentVolumeClaim"))
         self.assertEqual([s["metadata"]["name"] for s in kind(docs, "Service")], ["argus"])
@@ -245,8 +265,9 @@ class ChartTests(unittest.TestCase):
 
     def test_full_config_passes_every_field_through(self):
         values = yaml.safe_load(FULL_CONFIG.read_text())
-        config = config_of(render(values=FULL_CONFIG))
-        check_config(config)
+        docs = render(values=FULL_CONFIG)
+        config = config_of(docs)
+        check_config(config, config_data(docs))
         for key, value in values["config"].items():
             self.assertEqual(config[key], value)
         self.assertEqual(config["store"], {k: v for k, v in values["store"].items() if k != "enabled"})
@@ -270,7 +291,56 @@ class ChartTests(unittest.TestCase):
                 expected.update(privateKeyFile="/var/run/argus-ssh/ssh_private_key", knownHostsFile="/config/known_hosts")
             if name == "pbs":
                 expected.update(tokenFile="/var/run/argus-pbs/token", caFile="/config/pbs-ca.pem")
+            if name == "upstreams":
+                expected.update(enabled=True, githubTokenFile="/etc/argus/github/token")
             self.assertEqual(config["checks"][name], expected, name)
+
+    def test_probe_groups_mounts_egress_and_checksum(self):
+        values = yaml.safe_load(FULL_CONFIG.read_text())
+        docs = render(values=FULL_CONFIG)
+        data = config_data(docs)
+        config = config_of(docs)
+        settings = config["probes"]
+        groups = values["probes"]["groups"]
+        self.assertEqual(settings["groupFiles"], [f"/config/probes-{name}.json" for name in sorted(groups)])
+        for name, group in groups.items():
+            self.assertEqual(json.loads(data[f"probes-{name}.json"]), {"name": name, **group})
+        self.assertEqual(settings["identities"]["allowed"], {
+            "certFile": "/etc/argus/probe-identities/allowed/tls.crt",
+            "keyFile": "/etc/argus/probe-identities/allowed/tls.key",
+        })
+        self.assertEqual(settings["oauth2"]["authelia"]["clientSecretFile"],
+                         "/etc/argus/probe-oauth/authelia/client_secret")
+        self.assertNotIn("existingSecret", json.dumps(settings))
+        self.assertNotIn("argus-upstreams", data["config.json"])
+        pod = pod_of(docs)
+        volumes = {volume["name"]: volume for volume in pod["volumes"]}
+        mounts = {mount["name"]: mount for mount in pod["containers"][0]["volumeMounts"]}
+        for name, path, secret in (
+            ("probe-identity-allowed", "/etc/argus/probe-identities/allowed", "argus-probe-mtls"),
+            ("probe-oauth-authelia", "/etc/argus/probe-oauth/authelia", "argus-probe-oauth"),
+            ("github", "/etc/argus/github", "argus-upstreams"),
+        ):
+            self.assertEqual(mounts[name]["mountPath"], path)
+            self.assertTrue(mounts[name]["readOnly"])
+            self.assertEqual(volumes[name]["secret"]["secretName"], secret)
+        self.assertEqual(volumes["probe-ca"]["configMap"],
+                         {"name": "postgres-ca", "items": [{"key": "bundle.pem", "path": "ca.crt"}]})
+        self.assertEqual(mounts["probe-ca"]["mountPath"], "/etc/argus/probe-ca")
+        self.assertIn({"serviceAccountToken": {"path": "token", "expirationSeconds": 3600}},
+                      volumes["kubernetes-api-access"]["projected"]["sources"])
+        egress = kind(docs, "NetworkPolicy")[0]["spec"]["egress"]
+        for rule in values["networkPolicy"]["probeEgress"]:
+            self.assertIn(rule, egress)
+        self.assertFalse(any(port["port"] in (8428, 9428, 8880, 9093)
+                             for rule in egress for port in rule.get("ports", [])))
+        def checksum(documents):
+            return kind(documents, "Deployment")[0]["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
+        groups["pipeline"]["items"][0]["url"] += "?reload=1"
+        self.assertNotEqual(checksum(docs), checksum(render_values(values)))
+        groups["pipeline"]["items"][0]["misspelled"] = True
+        with self.assertRaisesRegex(AssertionError, "misspelled"):
+            render_values(values)
 
     def test_status_listeners_get_separate_services_and_ingress(self):
         docs = render(values=FULL_CONFIG)

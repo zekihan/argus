@@ -472,6 +472,7 @@ func checkOutput(envelopes []result.Envelope, name string) (bool, any) {
 	}{name, healthy, envelopes}
 }
 
+//nolint:gocyclo // Each case selects one configured check.
 func onlyCheck(all config.Checks, name string) config.Checks {
 	var only config.Checks
 	switch name {
@@ -501,6 +502,8 @@ func onlyCheck(all config.Checks, name string) config.Checks {
 		only.ArgoCD = all.ArgoCD
 	case "pbs":
 		only.PBS = all.PBS
+	case "upstreams":
+		only.Upstreams = all.Upstreams
 	}
 	return only
 }

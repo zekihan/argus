@@ -100,7 +100,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 
 {{/*
 argus.config renders the strict JSON configuration: the global timing, the
-chart-managed paths, and one section per enabled check without "enabled".
+chart-managed paths, and one section per enabled check.
 */}}
 {{- define "argus.config" -}}
 {{- $config := deepCopy .Values.config -}}
@@ -147,6 +147,9 @@ chart-managed paths, and one section per enabled check without "enabled".
 {{- if .Values.tls.enabled -}}
 {{- $_ := set $config "tls" (dict "certFile" "/var/run/argus-tls/tls.crt" "keyFile" "/var/run/argus-tls/tls.key") -}}
 {{- end -}}
+{{- with .Values.probes.groups -}}
+{{- $_ := set $config "probes" (include "argus.probeConfig" $ | fromJson) -}}
+{{- end -}}
 {{- $checks := dict -}}
 {{- range $name, $section := .Values.checks -}}
 {{- if $section.enabled -}}
@@ -161,11 +164,47 @@ chart-managed paths, and one section per enabled check without "enabled".
 {{- $_ := set $copy "caFile" "/config/pbs-ca.pem" -}}
 {{- end -}}
 {{- end -}}
+{{- if eq $name "upstreams" -}}
+{{- $_ := set $copy "enabled" true -}}
+{{- with $.Values.upstreams.existingSecret -}}
+{{- $_ := set $copy "githubTokenFile" "/etc/argus/github/token" -}}
+{{- end -}}
+{{- end -}}
 {{- $_ := set $checks $name $copy -}}
 {{- end -}}
 {{- end -}}
 {{- $_ := set $config "checks" $checks -}}
 {{- $config | toPrettyJson -}}
+{{- end -}}
+
+{{- define "argus.probeConfig" -}}
+{{- $values := .Values.probes -}}
+{{- $config := pick $values "userAgent" "maxConcurrentProbes" "resolvers" "serviceAccountTargets" -}}
+{{- $files := list -}}
+{{- range $name := keys $values.groups | sortAlpha -}}
+{{- $files = append $files (printf "/config/probes-%s.json" $name) -}}
+{{- end -}}
+{{- $_ := set $config "groupFiles" $files -}}
+{{- with $values.identities -}}
+{{- $identities := dict -}}
+{{- range $name := keys . | sortAlpha -}}
+{{- $dir := printf "/etc/argus/probe-identities/%s" $name -}}
+{{- $_ := set $identities $name (dict "certFile" (printf "%s/tls.crt" $dir) "keyFile" (printf "%s/tls.key" $dir)) -}}
+{{- end -}}
+{{- $_ := set $config "identities" $identities -}}
+{{- end -}}
+{{- with $values.oauth2 -}}
+{{- $clients := dict -}}
+{{- range $name, $values := . -}}
+{{- $dir := printf "/etc/argus/probe-oauth/%s" $name -}}
+{{- $client := pick $values "tokenURL" "scopes" "allowedURLs" "caFile" -}}
+{{- $_ := set $client "clientIDFile" (printf "%s/client_id" $dir) -}}
+{{- $_ := set $client "clientSecretFile" (printf "%s/client_secret" $dir) -}}
+{{- $_ := set $clients $name $client -}}
+{{- end -}}
+{{- $_ := set $config "oauth2" $clients -}}
+{{- end -}}
+{{- $config | toJson -}}
 {{- end -}}
 
 {{/*

@@ -8,7 +8,11 @@ metadata:
 data:
   config.json: |
     {{- include "argus.config" . | nindent 4 }}
-  {{- if .Values.checks.hosts.enabled }}
+  {{- range $name, $group := .Values.probes.groups }}
+  probes-{{ $name }}.json: |
+    {{- set (deepCopy $group) "name" $name | toJson | nindent 4 }}
+  {{- end }}
+  {{- if or .Values.checks.hosts.enabled (and .Values.probes.groups .Values.ssh.knownHosts) }}
   known_hosts: |
     {{- required "ssh.knownHosts must hold the reviewed known_hosts when checks.hosts is enabled" .Values.ssh.knownHosts | nindent 4 }}
   {{- end }}

@@ -1066,6 +1066,23 @@ Two release checks cover this:
 }
 ```
 
+The probe section defaults to 16 ordinary workers. An empty `groupFiles` list
+leaves scheduled groups and the `internet` gate disabled. An item can override
+each inherited expectation independently. Its list-valued fields replace the
+default lists, and its `auth`, `answers` and `headers` replace the corresponding
+objects. TCP, TLS and SSH use `address`. HTTP uses `url` and an optional POST
+`body`. A direct DNS probe sets `server`, `queryName`, `type` and optionally
+`protocol`. RDAP uses `domain` and `baseURL`. TCP reply, DNS answer and RDAP
+nameserver expectations go under `expect`.
+
+The default policy is `service`, with `ingress`, `access`, `hosts` and `quick`
+for the ingress, access, hosts and t3-mesh groups respectively. Direct DNS
+and Kubernetes API probes default to `fast`, and RDAP defaults to `domain`.
+An item or group defaults can set `alert` explicitly. The policy supplies the
+default interval for `access`, `hosts` and `domain`. Other probes default to
+60 seconds. The default timeout is 10 seconds, and an item goes stale after
+three intervals.
+
 Existing collections take the same alerting fields under `checks`. DoH, for example, gets its
 gate once milestone 2 brings `cloudflare`:
 

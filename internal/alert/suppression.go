@@ -21,7 +21,7 @@ func (e *Engine) updateSuppression(i *Incident, now time.Time) {
 		return
 	}
 	old := i.Suppression
-	gate := e.suppressionGate(c, i, now)
+	gate := e.suppressionGate(c.forItem(i.Item), i, now)
 	i.Suppression.GateSince = since(gate != old.Gate, gate != "", old.GateSince, now)
 	i.Suppression.Gate = gate
 

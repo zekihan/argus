@@ -116,16 +116,18 @@ func (i *Incident) compare(other *Incident) int {
 
 func (e *Engine) countBlocked(i *Incident) int {
 	c := e.collections[i.Collection]
-	if c == nil || c.Gate == "" {
+	if c == nil {
+		return 0
+	}
+	gate := c.forItem(i.Item).Gate
+	if gate == "" {
 		return 0
 	}
 	var count int
 	for _, other := range e.collections {
-		if !slices.Contains(other.DependsOn, c.Gate) {
-			continue
-		}
-		for _, s := range other.subjects {
-			if s.current != nil && len(s.current.Windows) > 0 && s.current.CappedBy == "" {
+		for name, s := range other.subjects {
+			if s.current != nil && len(s.current.Windows) > 0 && s.current.CappedBy == "" &&
+				slices.Contains(other.forItem(name).DependsOn, gate) {
 				count++
 			}
 		}

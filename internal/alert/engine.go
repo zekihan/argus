@@ -55,6 +55,15 @@ type Collection struct {
 	Policy                       config.Policy
 	Interval, MaxAge             time.Duration
 	BuiltIn                      bool
+	ItemSettings                 map[string]ItemSettings
+}
+
+// ItemSettings overrides scheduling and alert policy for an independently sampled item.
+type ItemSettings struct {
+	Producer, Gate   string
+	DependsOn        []string
+	Policy           config.Policy
+	Interval, MaxAge time.Duration
 }
 
 type Options struct {
@@ -317,14 +326,37 @@ func (e *Engine) register(spec Collection) {
 	for _, item := range spec.Items {
 		c.items[item] = &sampleState{}
 	}
-	if spec.Gate != "" {
-		g := e.gates[spec.Gate]
-		if g == nil {
-			g = &gate{dependsOn: spec.DependsOn}
-			e.gates[spec.Gate] = g
-		}
-		g.routes = append(g.routes, spec.Route)
+	e.registerGate(Key{Collection: spec.Route}, spec.Gate, spec.DependsOn)
+	for name, item := range spec.ItemSettings {
+		e.registerGate(Key{Collection: spec.Route, Item: name}, item.Gate, item.DependsOn)
 	}
+}
+
+func (e *Engine) registerGate(key Key, name string, deps []string) {
+	if name == "" {
+		return
+	}
+	g := e.gates[name]
+	if g == nil {
+		g = &gate{dependsOn: deps}
+		e.gates[name] = g
+	}
+	g.members = append(g.members, key)
+}
+
+func (c *collectionState) forItem(name string) *collectionState {
+	settings, ok := c.ItemSettings[name]
+	if !ok {
+		return c
+	}
+	item := *c
+	item.Gate, item.DependsOn, item.Producer = settings.Gate, settings.DependsOn, settings.Producer
+	item.Policy, item.Interval, item.MaxAge = settings.Policy, settings.Interval, settings.MaxAge
+	return &item
+}
+
+func (e *Engine) subjectCollection(key Key) *collectionState {
+	return e.collections[key.Collection].forItem(key.Item)
 }
 
 func (c *collectionState) subject(item string) *subject {
@@ -411,7 +443,7 @@ func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error 
 		return nil
 	}
 	c := e.collections[incident.Collection]
-	if c == nil || (c.Unit != config.UnitItem && incident.Item != "") {
+	if !c.hasIncidentItem(incident.Item) {
 		incident.fresh = true
 		e.close(ctx, nil, &incident, e.started, "removed")
 		e.mark(&incident)
@@ -423,11 +455,19 @@ func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error 
 		e.mark(&incident)
 	} else {
 		c.subject(incident.Item).current = &incident
+		c = c.forItem(incident.Item)
 		if incident.Reason == flappingReason && e.gates[c.Gate] != nil {
 			e.gates[c.Gate].flap = &incident
 		}
 	}
 	return nil
+}
+
+func (c *collectionState) hasIncidentItem(item string) bool {
+	if c == nil || (c.Unit != config.UnitItem && item != "") {
+		return false
+	}
+	return c.ItemSettings == nil || c.items[item] != nil
 }
 
 func (e *Engine) selfTestOK(now time.Time) bool {
