@@ -155,11 +155,20 @@ func Evaluate(host config.Host, outcome Outcome) result.Item {
 	}
 	values["sshLatencyMs"] = outcome.SSHLatency.Milliseconds()
 	values["probeLatencyMs"] = outcome.RunLatency.Milliseconds()
+	item := result.Item{
+		Target:           host.Name,
+		Results:          results,
+		Values:           values,
+		DetailDimensions: config.HostDimensions,
+	}
+	if latency := outcome.SSHLatency + outcome.RunLatency; latency > 0 {
+		item.Latency = &latency
+	}
 	var fields map[string]json.RawMessage
 	results["script"] = scriptResult(outcome, &fields)
 	if results["script"] != result.OK {
 		unknown()
-		return result.Item{Target: host.Name, Results: results, Values: values}
+		return item
 	}
 	expects := map[string]bool{}
 	for _, dim := range host.Expects {
@@ -168,5 +177,5 @@ func Evaluate(host config.Host, outcome Outcome) result.Item {
 	for _, dim := range config.HostDimensions {
 		results[dim] = fieldResult(fields, dim, expects)
 	}
-	return result.Item{Target: host.Name, Results: results, Values: values}
+	return item
 }

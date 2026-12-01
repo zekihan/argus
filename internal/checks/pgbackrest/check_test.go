@@ -2,11 +2,13 @@ package pgbackrest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/runner"
 	"github.com/zekihan/argus/internal/state"
+	"github.com/zekihan/argus/internal/store"
 )
 
 const emptyLedger = `{"version":2,"entries":{}}`
@@ -95,10 +98,31 @@ func memoryStore(data string) (*state.Memory, *state.Store) {
 }
 
 func TestRestartRecoveryAndFailedCollection(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		t.Run(backend, func(t *testing.T) { restartRecovery(t, backend) })
+	}
+}
+
+func restartRecovery(t *testing.T, kind string) {
+	t.Helper()
 	cluster := liveCluster(t)
 	api := &fakeAPI{sample: Sample{Clusters: []kube.Cluster{cluster}}}
-	backend, store := memoryStore(emptyLedger)
-	r := harness(New(testConfig(), api, store, false, discard))
+	var backend state.Backend = state.NewMemory(emptyLedger, true)
+	reopen := func() state.Backend { return backend }
+	if kind == "sqlite" {
+		path := filepath.Join(t.TempDir(), "argus.db")
+		db := openLedgerDB(t, path, false)
+		backend = db
+		t.Cleanup(func() { closeLedgerDB(t, db) })
+		reopen = func() state.Backend {
+			if err := db.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			db = openLedgerDB(t, path, false)
+			return db
+		}
+	}
+	r := harness(New(testConfig(), api, state.New(backend), false, discard))
 	if code, _ := lookup(t, r, "", time.Now()); code != 503 {
 		t.Fatal(code)
 	}
@@ -119,7 +143,7 @@ func TestRestartRecoveryAndFailedCollection(t *testing.T) {
 	}
 	cluster.Status.PGBackRest.ScheduledBackups = nil
 	api.set(func(s *Sample) { api.err, s.Clusters = nil, []kube.Cluster{cluster} })
-	restarted := harness(New(testConfig(), api, state.New(backend), false, discard))
+	restarted := harness(New(testConfig(), api, state.New(reopen()), false, discard))
 	if code, _ := lookup(t, restarted, "", time.Now()); code != 503 {
 		t.Fatal("ledger alone must not mark a startup sample healthy")
 	}
@@ -175,22 +199,53 @@ func TestCachedAgeAndSampleExpire(t *testing.T) {
 }
 
 func TestPersistenceFailureDoesNotPublishSuccess(t *testing.T) {
-	backend, store := memoryStore(emptyLedger)
-	backend.BeforeWrite = func(int) error { return &kube.Error{Code: kube.CodeHTTP, Status: 500, Path: "x"} }
+	t.Run("memory", func(t *testing.T) {
+		backend := state.NewMemory(emptyLedger, true)
+		backend.BeforeWrite = func(int) error {
+			return &kube.Error{Code: kube.CodeHTTP, Status: 500, Path: "x"}
+		}
+		assertUnpersisted(t, backend)
+	})
+	t.Run("sqlite", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "argus.db")
+		db := openLedgerDB(t, path, false)
+		defer closeLedgerDB(t, db)
+		external, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer external.Close()
+		if _, err := external.ExecContext(
+			t.Context(),
+			`CREATE TRIGGER fail_ledger BEFORE UPDATE ON ledger
+			BEGIN SELECT RAISE(ABORT, 'do not leak this'); END`,
+		); err != nil {
+			t.Fatal(err)
+		}
+		assertUnpersisted(t, db)
+		if db.Health().Result() != "unpersisted" {
+			t.Fatal(db.Health())
+		}
+	})
+}
+
+func assertUnpersisted(t *testing.T, backend state.Backend) {
+	t.Helper()
 	r := harness(
 		New(
 			testConfig(),
 			&fakeAPI{sample: Sample{Clusters: []kube.Cluster{liveCluster(t)}}},
-			store,
+			state.New(backend),
 			false,
 			discard,
 		),
 	)
 	r.Refresh(t.Context(), "pgbackrest")
 	code, e := lookup(t, r, "db/db/repo1", time.Now())
-	if code != 503 || e.Results["state"] != "unpersisted" ||
+	data, _, _, err := backend.Read(t.Context())
+	if err != nil || code != 503 || e.Results["state"] != "unpersisted" ||
 		e.Results["freshness"] != result.Pending ||
-		backend.Data() != emptyLedger {
+		data != emptyLedger {
 		t.Fatal("failed write was published", code, e)
 	}
 }
@@ -854,16 +909,87 @@ func TestRealBackrestwatchLedgerSurvivesImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend, store := memoryStore(string(data))
-	check := New(cfg, &fakeAPI{sample: sample}, store, false, discard)
-	if _, err := check.Collect(
-		t.Context(),
-		func() time.Time { return fixture.EvaluatedAt.Add(10 * time.Minute) },
-	); err != nil {
+	for _, kind := range []string{"memory", "sqlite"} {
+		t.Run(kind, func(t *testing.T) {
+			var backend state.Backend = state.NewMemory(string(data), true)
+			if kind == "sqlite" {
+				db := openLedgerDB(t, filepath.Join(t.TempDir(), "argus.db"), true)
+				defer closeLedgerDB(t, db)
+				if _, imported, err := db.ImportLedger(
+					t.Context(),
+					backend,
+				); err != nil ||
+					!imported {
+					t.Fatal(imported, err)
+				}
+				backend = db
+			}
+			assertNoImportRewrite(t, backend, cfg, sample, fixture.EvaluatedAt.Add(10*time.Minute))
+		})
+	}
+}
+
+func assertNoImportRewrite(
+	t *testing.T, backend state.Backend, cfg config.PGBackRest, sample Sample, now time.Time,
+) {
+	t.Helper()
+	before, _, initialVersion, err := backend.Read(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if backend.Writes() != 0 || backend.Data() != string(data) {
-		t.Fatal("import rewrote the ledger")
+	check := New(cfg, &fakeAPI{sample: sample}, state.New(backend), false, discard)
+	if _, err := check.Collect(t.Context(), func() time.Time { return now }); err != nil {
+		t.Fatal(err)
+	}
+	after, _, version, err := backend.Read(t.Context())
+	if err != nil || before != after || initialVersion != version {
+		t.Fatal("evaluation rewrote the imported ledger", err)
+	}
+}
+
+func openLedgerDB(t *testing.T, path string, requireImport bool) *store.Store {
+	t.Helper()
+	db, err := store.Open(t.Context(), path, requireImport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func closeLedgerDB(t *testing.T, db *store.Store) {
+	t.Helper()
+	if err := db.Close(context.WithoutCancel(t.Context())); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestSQLiteLedgerGatesPgBackRestUntilImportCommits(t *testing.T) {
+	db := openLedgerDB(t, filepath.Join(t.TempDir(), "argus.db"), true)
+	defer closeLedgerDB(t, db)
+	cluster := liveCluster(t)
+	api := &fakeAPI{err: errors.New("collector was called before the import")}
+	check := New(testConfig(), api, state.New(db), false, discard)
+	clock := time.Now
+	if _, err := check.Collect(
+		t.Context(),
+		clock,
+	); err == nil ||
+		err.Error() != "store: import_failed" {
+		t.Fatal("pgBackRest did not wait for import", err)
+	}
+	if count, imported, err := db.ImportLedger(
+		t.Context(),
+		state.NewMemory(emptyLedger, true).Missing(),
+	); err != nil ||
+		!imported ||
+		count != 0 {
+		t.Fatal(count, imported, err)
+	}
+	api.err, api.sample = nil, Sample{Clusters: []kube.Cluster{cluster}}
+	collections, err := check.Collect(t.Context(), clock)
+	if err != nil || len(collections) != 1 ||
+		!collections[0].Aggregate(result.OK, clock(), clock()).Healthy {
+		t.Fatal(collections, err)
 	}
 }
 

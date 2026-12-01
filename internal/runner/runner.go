@@ -17,6 +17,7 @@ import (
 
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/result"
+	"github.com/zekihan/argus/internal/store"
 )
 
 // Check collects one or more collections per sample.
@@ -69,6 +70,7 @@ type entry struct {
 	refresh     sync.Mutex
 	mu          sync.RWMutex
 	described   []result.Collection
+	firstSeen   *FirstSeen
 	collections []result.Collection
 	sampledAt   time.Time
 	attemptedAt time.Time
@@ -83,6 +85,7 @@ type Runner struct {
 	apiMaxAge time.Duration
 	entries   []*entry
 	reg       *metrics.Registry
+	store     *store.Store
 
 	prober        Prober
 	probeInterval time.Duration
@@ -96,15 +99,13 @@ func New(logger *slog.Logger, version string, api HealthSource, apiMaxAge time.D
 
 // Add registers a check. Call before Run.
 func (r *Runner) Add(check Check, timing Timing) {
-	r.entries = append(
-		r.entries,
-		&entry{
-			check:     check,
-			timing:    timing,
-			described: check.Describe(),
-			summaries: map[string]string{},
-		},
-	)
+	e := &entry{
+		check: check, timing: timing, described: check.Describe(), summaries: map[string]string{},
+	}
+	if timers, ok := check.(interface{ FirstSeen() *FirstSeen }); ok {
+		e.firstSeen = timers.FirstSeen()
+	}
+	r.entries = append(r.entries, e)
 }
 
 // Prober makes one lightweight authenticated API request.
@@ -120,6 +121,7 @@ func (r *Runner) ProbeEvery(prober Prober, interval, timeout time.Duration) {
 
 // Run polls every check on its own interval until ctx is canceled.
 func (r *Runner) Run(ctx context.Context) {
+	r.retireCollections(ctx)
 	var wg sync.WaitGroup
 	if r.prober != nil {
 		wg.Go(func() {
@@ -217,20 +219,28 @@ func (r *Runner) Index(now time.Time) (int, Index) {
 		sort.Strings(stalled)
 		results["sample_fresh"] = result.Reason("stale") + ": " + strings.Join(stalled, ", ")
 	}
-	healthy := result.Healthy(results["apiserver"]) && result.Healthy(results["sample_fresh"])
+	order := []string{"apiserver", "sample_fresh"}
+	values := map[string]any{
+		"version":              r.version,
+		"checks":               names,
+		"routes":               len(routes),
+		"unhealthyCollections": unhealthy,
+	}
+	if r.store != nil {
+		health := r.store.Health()
+		results["store"], values["store"] = health.Result(), health
+		order = append(order, "store")
+	}
+	summary := result.Summarize(results, order)
+	healthy := summary == result.OK
 	at := now.UTC()
 	envelope := result.Envelope{
 		Check:      "argus",
 		Healthy:    healthy,
 		ObservedAt: &at,
-		Summary:    result.Summarize(results, []string{"apiserver", "sample_fresh"}),
+		Summary:    summary,
 		Results:    results,
-		Values: map[string]any{
-			"version":              r.version,
-			"checks":               names,
-			"routes":               len(routes),
-			"unhealthyCollections": unhealthy,
-		},
+		Values:     values,
 	}
 	return httpStatus(healthy), Index{Envelope: envelope, Routes: routes}
 }
@@ -319,38 +329,48 @@ func (r *Runner) Envelopes(name string, now time.Time) []result.Envelope {
 func (r *Runner) refreshEntry(ctx context.Context, e *entry) {
 	e.refresh.Lock()
 	defer e.refresh.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, e.timing.Timeout)
-	defer cancel()
-	now := time.Now()
-	collections, err := e.check.Collect(ctx, time.Now)
+	var attempt *timerAttempt
+	if r.store != nil && e.firstSeen != nil {
+		attempt = r.prepareTimers(ctx, e)
+	}
+	collectCtx, cancel := context.WithTimeout(ctx, e.timing.Timeout)
+	startedAt := time.Now()
+	collections, err := e.check.Collect(collectCtx, time.Now)
 	completedAt := time.Now()
 	if err == nil {
-		err = ctx.Err()
-		deadline, _ := ctx.Deadline()
+		err = collectCtx.Err()
+		deadline, _ := collectCtx.Deadline()
 		if err == nil && !completedAt.Before(deadline) {
 			err = context.DeadlineExceeded
 		}
 	}
+	cancel()
+	var timers *store.Timers
+	if attempt != nil {
+		timers = attempt.finish(err == nil)
+	}
+	previous := e.collections
 	e.mu.Lock()
 	e.attemptedAt = completedAt
 	if err != nil {
 		e.failure = Code(err)
 		e.mu.Unlock()
 		r.observeFailure(e.described)
+		r.record(ctx, e, previous, nil, startedAt, completedAt, e.failure, nil)
 		// Only the fixed code is logged: errors may wrap response details.
 		r.logger.ErrorContext(
-			ctx,
+			collectCtx,
 			"Collection failed",
 			slog.String("check", e.check.Name()),
 			slog.String("code", e.failure),
 		)
 		return
 	}
-	e.collections, e.sampledAt, e.failure = collections, now, ""
+	e.collections, e.sampledAt, e.failure = collections, startedAt, ""
 	e.mu.Unlock()
 	items, unhealthy := 0, 0
 	for _, c := range collections {
-		aggregate := c.Aggregate(result.OK, now, now)
+		aggregate := c.Aggregate(result.OK, startedAt, startedAt)
 		r.observeCollection(c.Route, aggregate.Healthy)
 		r.transition(e, "/v1/"+c.Route, aggregate.Summary)
 		for target, summary := range aggregate.Items {
@@ -361,7 +381,8 @@ func (r *Runner) refreshEntry(ctx context.Context, e *entry) {
 			r.transition(e, "/v1/"+c.Route+"/"+target, summary)
 		}
 	}
-	r.logger.InfoContext(ctx,
+	r.record(ctx, e, previous, collections, startedAt, completedAt, result.OK, timers)
+	r.logger.InfoContext(collectCtx,
 		"Sample published",
 		slog.String("check", e.check.Name()),
 		slog.Int("items", items),

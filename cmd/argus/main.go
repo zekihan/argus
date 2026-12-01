@@ -26,13 +26,14 @@ import (
 	"github.com/zekihan/argus/internal/runner"
 	"github.com/zekihan/argus/internal/server"
 	"github.com/zekihan/argus/internal/state"
+	"github.com/zekihan/argus/internal/store"
 )
 
 var version = "dev"
 
 const usage = `Usage:
   argus serve -config FILE [-check-config]
-  argus once -check NAME [-config FILE] [-api-url URL] [-snapshot FILE]
+  argus once -check NAME [-config FILE] [-api-url URL] [-snapshot FILE] [-state FILE]
   argus state validate -file FILE
   argus -version`
 
@@ -134,12 +135,17 @@ func buildRunner(
 	client *kube.Client,
 	logger *slog.Logger,
 	reg *metrics.Registry,
+	db *store.Store,
 ) (*runner.Runner, error) {
 	var health runner.HealthSource
 	if client != nil {
 		health = client
 	}
-	built, err := checks.Build(cfg, checks.Deps{API: client, Logger: logger, Metrics: reg})
+	deps := checks.Deps{API: client, Logger: logger, Metrics: reg}
+	if db != nil {
+		deps.Ledger = state.New(db)
+	}
+	built, err := checks.Build(cfg, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +153,7 @@ func buildRunner(
 	if reg != nil {
 		r.SetMetrics(reg)
 	}
+	r.SetStore(db)
 	if client != nil {
 		r.ProbeEvery(
 			client,
@@ -161,8 +168,8 @@ func buildRunner(
 }
 
 // listenOn binds the main listener.
-func listenOn(addr string) (net.Listener, error) {
-	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
+func listenOn(ctx context.Context, addr string) (net.Listener, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("cannot listen on %s", addr)
 	}
@@ -171,6 +178,7 @@ func listenOn(addr string) (net.Listener, error) {
 
 // metricsListenerFor creates the internal metrics listener, if enabled.
 func metricsListenerFor(
+	ctx context.Context,
 	cfg config.Config,
 	reg *metrics.Registry,
 ) (net.Listener, *http.Server, error) {
@@ -178,7 +186,7 @@ func metricsListenerFor(
 		return nil, nil, nil
 	}
 	listener, err := (&net.ListenConfig{}).Listen(
-		context.Background(),
+		ctx,
 		"tcp",
 		cfg.MetricsAddress,
 	)
@@ -217,7 +225,7 @@ func serve(args []string, stdout io.Writer, logger *slog.Logger) error {
 		return err
 	}
 	var client *kube.Client
-	if checks.Kubernetes(cfg) {
+	if checks.Kubernetes(cfg) || (cfg.Store != nil && cfg.Store.ImportLedgerFrom != nil) {
 		if client, err = api.client(
 			time.Duration(cfg.RequestTimeoutSeconds) * time.Second,
 		); err != nil {
@@ -229,7 +237,27 @@ func serve(args []string, stdout io.Writer, logger *slog.Logger) error {
 	if cfg.MetricsAddress != "" {
 		reg = metrics.New()
 	}
-	r, err := buildRunner(cfg, client, logger, reg)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serveConfigured(ctx, cfg, client, logger, reg)
+}
+
+func serveConfigured(
+	ctx context.Context,
+	cfg config.Config,
+	client *kube.Client,
+	logger *slog.Logger,
+	reg *metrics.Registry,
+) (err error) {
+	var db *store.Store
+	if cfg.Store != nil {
+		db, err = openStore(ctx, *cfg.Store, client, logger, reg)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, closeStore(ctx, db)) }()
+	}
+	r, err := buildRunner(cfg, client, logger, reg, db)
 	if err != nil {
 		return err
 	}
@@ -244,18 +272,17 @@ func serve(args []string, stdout io.Writer, logger *slog.Logger) error {
 			return err
 		}
 	}
-	listener, err := listenOn(cfg.ListenAddress)
+	listener, err := listenOn(ctx, cfg.ListenAddress)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = listener.Close() }()
 	// Metrics ride a separate internal listener that is never routed through
 	// the public ingress. An empty metricsAddress disables them.
-	metricsListener, metricsSrv, err := metricsListenerFor(cfg, reg)
+	metricsListener, metricsSrv, err := metricsListenerFor(ctx, cfg, reg)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if metricsSrv != nil {
 		go serveMetrics(metricsSrv, metricsListener, logger)
 	}
@@ -264,7 +291,8 @@ func serve(args []string, stdout io.Writer, logger *slog.Logger) error {
 	for _, e := range enabled {
 		names = append(names, e.Name)
 	}
-	logger.Info(
+	logger.InfoContext(
+		ctx,
 		"Starting argus",
 		slog.String("version", version),
 		slog.Any("checks", names),
@@ -272,16 +300,25 @@ func serve(args []string, stdout io.Writer, logger *slog.Logger) error {
 		slog.String("metrics", cfg.MetricsAddress),
 		slog.Bool("tls", cfg.TLS != nil),
 	)
-	err = server.Serve(ctx, listener, r.Run, r, cfg.TokenFile, certificates, logger, reg)
-	return drainMetrics(metricsSrv, err)
+	err = server.Serve(
+		ctx,
+		listener,
+		poll(r, cfg.Store, db, reg),
+		r,
+		cfg.TokenFile,
+		certificates,
+		logger,
+		reg,
+	)
+	return drainMetrics(ctx, metricsSrv, err)
 }
 
 // drainMetrics gracefully shuts down the metrics listener and joins errors.
-func drainMetrics(metricsSrv *http.Server, err error) error {
+func drainMetrics(ctx context.Context, metricsSrv *http.Server, err error) error {
 	if metricsSrv == nil {
 		return err
 	}
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer drainCancel()
 	if shutdownErr := metricsSrv.Shutdown(drainCtx); shutdownErr != nil {
 		err = errors.Join(err, shutdownErr)
@@ -298,6 +335,7 @@ func once(args []string, stdout io.Writer, logger *slog.Logger) error {
 		"",
 		"pki-lifecycle only: offline CertificateList JSON (kubectl get certificates -A -o json)",
 	)
+	stateFile := fs.String("state", "", "Read-only pgBackRest ledger snapshot")
 	api := addAPIFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -305,26 +343,32 @@ func once(args []string, stdout io.Writer, logger *slog.Logger) error {
 	if *name == "" {
 		return errors.New("once requires -check")
 	}
+	if *stateFile != "" && *name != "pgbackrest" {
+		return errors.New("-state applies only to pgbackrest")
+	}
 	if *name == "pki-lifecycle" {
 		return pkiLifecycle(*snapshot, api, stdout)
 	}
 	if *snapshot != "" {
 		return errors.New("-snapshot applies only to pki-lifecycle")
 	}
-	cfg, err := config.Load(*configFile)
+	return onceConfigured(*configFile, *name, *stateFile, api, stdout, logger)
+}
+
+func onceConfigured(
+	configFile, name, stateFile string,
+	api apiFlags,
+	stdout io.Writer,
+	logger *slog.Logger,
+) error {
+	cfg, err := config.Load(configFile)
 	if err != nil {
 		return err
 	}
-	var selected []config.EnabledCheck
-	for _, enabled := range cfg.Enabled() {
-		if enabled.Name == *name {
-			selected = append(selected, enabled)
-		}
+	cfg.Checks = onlyCheck(cfg.Checks, name)
+	if len(cfg.Enabled()) == 0 {
+		return fmt.Errorf("check %s is not enabled in the configuration", name)
 	}
-	if len(selected) == 0 {
-		return fmt.Errorf("check %s is not enabled in the configuration", *name)
-	}
-	cfg.Checks = onlyCheck(cfg.Checks, *name)
 	var client *kube.Client
 	if checks.Kubernetes(cfg) {
 		if client, err = api.client(
@@ -335,7 +379,17 @@ func once(args []string, stdout io.Writer, logger *slog.Logger) error {
 		defer client.HTTP.CloseIdleConnections()
 	}
 	quiet := slog.New(slog.DiscardHandler)
-	built, err := checks.Build(cfg, checks.Deps{API: client, Logger: logger, ReadOnly: true})
+	deps := checks.Deps{API: client, Logger: logger, ReadOnly: true}
+	if stateFile != "" {
+		ledger, err := state.OpenSnapshot(stateFile)
+		if err != nil {
+			return err
+		}
+		deps.Ledger = ledger
+	} else if name == "pgbackrest" && cfg.Store != nil {
+		return errors.New("once -check pgbackrest requires -state when store is configured")
+	}
+	built, err := checks.Build(cfg, deps)
 	if err != nil {
 		return err
 	}
@@ -343,8 +397,8 @@ func once(args []string, stdout io.Writer, logger *slog.Logger) error {
 	r.Add(built[0].Check, built[0].Timing)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	r.Refresh(ctx, *name)
-	healthy, output := checkOutput(r.Envelopes(*name, time.Now()), *name)
+	r.Refresh(ctx, name)
+	healthy, output := checkOutput(r.Envelopes(name, time.Now()), name)
 	if err := printJSON(stdout, output); err != nil {
 		return err
 	}

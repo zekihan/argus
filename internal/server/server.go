@@ -20,7 +20,15 @@ import (
 )
 
 // healthzPath is the unauthenticated health route.
-const healthzPath = "/healthz"
+const (
+	healthzPath = "/healthz"
+	ledgerPath  = "/v1/store/ledger"
+	reasonKey   = "reason"
+)
+
+type ledgerRoute interface {
+	LedgerSnapshot(ctx context.Context) (json.RawMessage, bool, error)
+}
 
 // Routes is what the handler serves.
 type Routes interface {
@@ -55,7 +63,7 @@ func Handler(routes Routes, tokenFile string, reg *metrics.Registry) http.Handle
 				if code == http.StatusUnauthorized {
 					w.Header().Set("WWW-Authenticate", `Bearer realm="argus"`)
 				}
-				write(w, r, code, map[string]string{"reason": "access denied"})
+				write(w, r, code, map[string]string{reasonKey: "access denied"})
 				return
 			}
 		}
@@ -65,7 +73,7 @@ func Handler(routes Routes, tokenFile string, reg *metrics.Registry) http.Handle
 				w,
 				r,
 				http.StatusMethodNotAllowed,
-				map[string]string{"reason": "method not allowed"},
+				map[string]string{reasonKey: "method not allowed"},
 			)
 			return
 		}
@@ -76,11 +84,13 @@ func Handler(routes Routes, tokenFile string, reg *metrics.Registry) http.Handle
 		case path == "/v1/checks":
 			code, index := routes.Index(now)
 			write(w, r, code, index)
+		case path == ledgerPath:
+			serveLedger(w, r, routes)
 		case strings.HasPrefix(path, "/v1/") && len(path) > len("/v1/") && !strings.HasSuffix(path, "/"):
 			code, payload := routes.Lookup(strings.TrimPrefix(path, "/v1/"), now)
 			write(w, r, code, payload)
 		default:
-			write(w, r, http.StatusNotFound, map[string]string{"reason": "unknown route"})
+			write(w, r, http.StatusNotFound, map[string]string{reasonKey: "unknown route"})
 		}
 	})
 	if reg == nil {
@@ -89,6 +99,27 @@ func Handler(routes Routes, tokenFile string, reg *metrics.Registry) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reg.Middleware(inner).ServeHTTP(w, metrics.WithRoute(r, apiRoute(r.URL.Path)))
 	})
+}
+
+func serveLedger(w http.ResponseWriter, r *http.Request, routes Routes) {
+	// This route will require the operator identity when consumer tokens ship.
+	if source, ok := routes.(ledgerRoute); ok {
+		payload, present, err := source.LedgerSnapshot(r.Context())
+		if present {
+			if err != nil {
+				write(
+					w,
+					r,
+					http.StatusServiceUnavailable,
+					map[string]string{reasonKey: "ledger_unavailable"},
+				)
+				return
+			}
+			write(w, r, http.StatusOK, payload)
+			return
+		}
+	}
+	write(w, r, http.StatusNotFound, map[string]string{reasonKey: "unknown route"})
 }
 
 // apiRoute names the route family of a request for metrics: exact routes by
@@ -100,6 +131,8 @@ func apiRoute(path string) string {
 		return healthzPath
 	case path == "/v1/checks":
 		return "/v1/checks"
+	case path == ledgerPath:
+		return ledgerPath
 	case strings.HasPrefix(path, "/v1/"):
 		return "/v1/collection"
 	default:
