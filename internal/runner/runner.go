@@ -81,14 +81,15 @@ type entry struct {
 }
 
 type Runner struct {
-	logger     *slog.Logger
-	version    string
-	api        HealthSource
-	apiMaxAge  time.Duration
-	entries    []*entry
-	reg        *metrics.Registry
-	store      *store.Store
-	sampleSink func(context.Context, store.Batch)
+	logger      *slog.Logger
+	version     string
+	api         HealthSource
+	apiMaxAge   time.Duration
+	entries     []*entry
+	reg         *metrics.Registry
+	store       *store.Store
+	sampleSink  func(context.Context, store.Batch)
+	alertStatus func(time.Time, map[string]string, map[string]any) []string
 
 	prober        Prober
 	probeInterval time.Duration
@@ -129,6 +130,12 @@ func (r *Runner) ProbeEvery(prober Prober, interval, timeout time.Duration) {
 }
 
 func (r *Runner) SetSampleSink(sink func(context.Context, store.Batch)) { r.sampleSink = sink }
+
+func (r *Runner) SetAlertStatus(
+	status func(time.Time, map[string]string, map[string]any) []string,
+) {
+	r.alertStatus = status
+}
 
 // QueueNow coalesces immediate requests, including one follow-up to an
 // attempt that is already running.
@@ -255,6 +262,9 @@ func (r *Runner) Index(now time.Time) (int, Index) {
 		health := r.store.Health()
 		results["store"], values["store"] = health.Result(), health
 		order = append(order, "store")
+	}
+	if r.alertStatus != nil {
+		order = append(order, r.alertStatus(now, results, values)...)
 	}
 	summary := result.Summarize(results, order)
 	healthy := summary == result.OK

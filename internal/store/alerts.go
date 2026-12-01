@@ -42,16 +42,22 @@ type OutboxPart struct {
 	Text        string
 	IncidentIDs []int64
 	Effects     json.RawMessage
+
+	InvalidIncidentIDs bool
 }
 
 // ErrOutboxFull means the incident state was committed and the outbox update
 // was deferred. The caller can compact its queue and retry.
 var ErrOutboxFull = errors.New("store: outbox_full")
 
-// Exclude malformed and non-array documents from the reference index.
+// A part with an undecodable ID list is replayed as text without references.
 const outboxReferences = `SELECT ref.value FROM outbox AS part,
-	json_each(CASE WHEN json_valid(part.incident_ids) THEN part.incident_ids ELSE '[]' END) AS ref
-	WHERE ref.type = 'integer' AND ref.key IS NOT NULL AND typeof(ref.key) = 'integer'`
+	json_each(CASE WHEN json_valid(part.incident_ids) THEN
+		CASE WHEN json_type(part.incident_ids) = 'array' AND NOT EXISTS (
+			SELECT 1 FROM json_each(part.incident_ids) AS member
+			WHERE member.type != 'null' AND (member.type != 'integer' OR typeof(member.value) != 'integer')
+		) THEN part.incident_ids END
+	END) AS ref WHERE ref.type = 'integer'`
 
 // AlertWrite commits related engine state, outbox parts, delivery
 // acknowledgements and private metadata together.
@@ -233,7 +239,11 @@ func scanPart(rows *sql.Rows) (OutboxPart, error) {
 	}
 	row.CreatedAt = fromNS(created)
 	row.Effects = json.RawMessage(effects)
-	return row, json.Unmarshal([]byte(ids), &row.IncidentIDs)
+	row.InvalidIncidentIDs = json.Unmarshal([]byte(ids), &row.IncidentIDs) != nil
+	if row.InvalidIncidentIDs {
+		row.IncidentIDs, row.Effects = nil, nil
+	}
+	return row, nil
 }
 
 func (s *Store) AlertMeta(ctx context.Context) (map[string]string, error) {

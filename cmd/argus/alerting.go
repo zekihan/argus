@@ -14,7 +14,9 @@ import (
 
 	"github.com/zekihan/argus/internal/alert"
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/notify/telegram"
 	"github.com/zekihan/argus/internal/probe"
+	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/runner"
 	"github.com/zekihan/argus/internal/store"
 )
@@ -50,8 +52,18 @@ func buildAlerting(
 	if err != nil {
 		return nil, errors.New("probe: scheduler_failed")
 	}
+	var credentials config.Telegram
+	if alerts.Telegram != nil {
+		credentials = *alerts.Telegram
+	}
+	bot := telegram.New(credentials.BotTokenFile, credentials.ChatIDFile)
+	e.StartDelivery(ctx, bot, version)
 	r.SetSampleSink(e.Observe)
-	return &alertRuntime{engine: e, scheduler: scheduler}, nil
+	runtime := &alertRuntime{engine: e, scheduler: scheduler}
+	if cfg.Alerting != nil {
+		r.SetAlertStatus(runtime.status)
+	}
+	return runtime, nil
 }
 
 func alertCollections(
@@ -110,9 +122,15 @@ func selfTestBatch(sample probe.Sample) store.Batch {
 	}}}
 }
 
+func (a *alertRuntime) Watchdog(now time.Time) bool {
+	return a.engine.Watchdog(now, a.scheduler.Health().LastTick)
+}
+
 func (a *alertRuntime) run(ctx context.Context, runChecks func(context.Context)) {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.engine.Run(ctx) })
+	wg.Go(func() { a.engine.RunDelivery(ctx) })
+	wg.Go(func() { a.engine.RunChatChecks(ctx) })
 	wg.Go(func() {
 		if err := a.scheduler.Run(ctx); err != nil && ctx.Err() == nil {
 			a.engine.SchedulerFailed(ctx)
@@ -146,4 +164,24 @@ func (a *alertRuntime) metricsHandler(next http.Handler) http.Handler {
 			_, _ = fmt.Fprintf(w, "argus_selftest_ok %d\n", ok)
 		}
 	})
+}
+
+func (a *alertRuntime) status(
+	now time.Time,
+	results map[string]string,
+	values map[string]any,
+) []string {
+	values["alertingModes"] = a.engine.Modes()
+	status, enabled := a.engine.NotifierStatus(now)
+	if !enabled {
+		return nil
+	}
+	const notifier, notifierChat = "notifier", "notifier_chat"
+	values[notifier] = status
+	results[notifierChat] = status.Chat
+	results[notifier] = result.OK
+	if !status.Healthy {
+		results[notifier] = status.Reason()
+	}
+	return []string{notifier, notifierChat}
 }

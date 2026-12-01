@@ -266,17 +266,22 @@ func TestSendFallback(t *testing.T) {
 			Rejected,
 			false,
 		},
-		{"server error", failure(sendMessage, http.StatusBadGateway, "backend"), Rejected, false},
+		{
+			"server error",
+			failure(sendMessage, http.StatusBadGateway, "backend"),
+			Unavailable,
+			false,
+		},
 		{
 			"token rejected",
 			failure(sendMessage, http.StatusUnauthorized, "unauthorized"),
-			Rejected,
+			HTTP401,
 			true,
 		},
 		{
 			"chat missing",
 			failure(sendMessage, http.StatusBadRequest, "chat not found"),
-			Rejected,
+			ChatRejected,
 			false,
 		},
 	}

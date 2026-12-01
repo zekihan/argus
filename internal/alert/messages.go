@@ -97,16 +97,21 @@ func (e *Engine) candidates(
 			messages = append(messages, m)
 		}
 	}
-	slices.SortFunc(messages, func(a, b message) int {
-		if route := cmp.Compare(a.i.Collection, b.i.Collection); route != 0 {
-			return route
-		}
-		if item := cmp.Compare(a.i.Item, b.i.Item); item != 0 {
-			return item
-		}
-		return a.i.Started.Compare(b.i.Started)
-	})
+	slices.SortFunc(messages, func(a, b message) int { return a.i.compare(b.i) })
 	return messages
+}
+
+func (i *Incident) compare(other *Incident) int {
+	if route := cmp.Compare(i.Collection, other.Collection); route != 0 {
+		return route
+	}
+	if item := cmp.Compare(i.Item, other.Item); item != 0 {
+		return item
+	}
+	if age := i.Started.Compare(other.Started); age != 0 {
+		return age
+	}
+	return cmp.Compare(i.ID, other.ID)
 }
 
 func (e *Engine) countBlocked(i *Incident) int {
@@ -172,6 +177,10 @@ func (e *Engine) shadow(ctx context.Context, now time.Time) {
 }
 
 func (e *Engine) render(messages []message, now time.Time) []telegram.Part {
+	return telegram.Render(e.messageBatch(messages, now))
+}
+
+func (e *Engine) messageBatch(messages []message, now time.Time) telegram.Batch {
 	batch := telegram.Batch{Cluster: e.cfg.Source, StatusURL: e.cfg.StatusURL, At: now}
 	for _, m := range messages {
 		switch m.kind {
@@ -184,13 +193,20 @@ func (e *Engine) render(messages []message, now time.Time) []telegram.Part {
 			} else if m.i.Reason == "removed" {
 				subject += " (removed)"
 			}
-			batch.Resolved = append(batch.Resolved,
-				telegram.ResolvedIncident{ID: m.i.ID, Subject: subject, Elapsed: elapsed})
+			batch.Resolved = append(
+				batch.Resolved,
+				telegram.ResolvedIncident{
+					ID:      m.i.ID,
+					Subject: subject,
+					Elapsed: elapsed,
+					Since:   m.i.Started,
+				},
+			)
 		default:
 			batch.Firing = append(batch.Firing, m.firing())
 		}
 	}
-	return telegram.Render(batch)
+	return batch
 }
 
 func (m message) firing() telegram.FiringIncident {
@@ -199,15 +215,33 @@ func (m message) firing() telegram.FiringIncident {
 		ID: i.ID, Subject: result.SafeName(i.String()), Since: i.Started,
 		DependentsSuppressed: m.blocked,
 	}
-	for _, failed := range i.Failures {
-		f.Failures = append(f.Failures, telegram.Failure{
-			Dimension: failed.Dimension, Reason: failed.Reason, Items: failed.Items,
-		})
-	}
+	f.Failures = renderFailures(i.Failures)
 	if i.CappedBy != "" {
 		f.Subject += " (behind " + i.CappedBy + ")"
 	}
 	return f
+}
+
+func renderFailures(failures []Failure) []telegram.Failure {
+	type dimensionReason struct {
+		dimension string
+		reason    string
+	}
+	positions := make(map[dimensionReason]int)
+	var merged []telegram.Failure
+	for _, failure := range failures {
+		key := dimensionReason{failure.Dimension, failure.Reason}
+		index, present := positions[key]
+		if !present {
+			index = len(merged)
+			positions[key] = index
+			merged = append(merged, telegram.Failure{Dimension: key.dimension, Reason: key.reason})
+		}
+		for _, item := range failure.Items {
+			merged[index].Items = append(merged[index].Items, result.SafeName(item))
+		}
+	}
+	return merged
 }
 
 func (e *Engine) logNotification(ctx context.Context, kind, outcome string, ids []int64) {

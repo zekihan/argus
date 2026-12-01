@@ -118,3 +118,54 @@ func TestClosedIncidentStaysActiveWhileReferencedByOutbox(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestOutboxAndLedgerOnAdditiveFutureSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "argus.db")
+	db := openTestStore(t, path, false)
+	at := time.Now().UTC()
+	part := OutboxPart{
+		ID: 3, CreatedAt: at, Kind: "future", Text: "existing part",
+		IncidentIDs: []int64{1}, Effects: json.RawMessage(`{}`),
+	}
+	execTestSQL(t, db, `ALTER TABLE outbox ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';
+		UPDATE meta SET value = '3' WHERE key = 'schemaVersion';`)
+	if err := db.WriteAlerts(t.Context(), AlertWrite{Enqueue: []OutboxPart{part}}); err != nil {
+		t.Fatal(err)
+	}
+	closeTestStore(t, db)
+
+	db = openTestStore(t, path, false)
+	defer closeTestStore(t, db)
+	if db.Health().SchemaVersion != 3 {
+		t.Fatal(db.Health())
+	}
+	assertOutboxAndLedgerWrites(t, db, part)
+}
+
+func assertOutboxAndLedgerWrites(t *testing.T, db *Store, part OutboxPart) {
+	t.Helper()
+	if rows, err := db.Outbox(t.Context()); err != nil || len(rows) != 1 ||
+		rows[0].ID != part.ID || rows[0].Text != part.Text {
+		t.Fatal(rows, err)
+	}
+	if err := db.WriteAlerts(t.Context(), AlertWrite{
+		Remove:        []int64{part.ID},
+		Notifications: []Notification{{At: part.CreatedAt, Kind: part.Kind, Outcome: "ok"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := db.Outbox(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	_, _, version, err := db.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := importedFixture(t, "backrestwatch-v2.json")
+	if next, err := db.Write(t.Context(), document, version); err != nil || next == version {
+		t.Fatal(next, err)
+	}
+	if snapshot, err := db.LedgerSnapshot(t.Context()); err != nil || string(snapshot) != document {
+		t.Fatal("ledger write did not persist", err)
+	}
+}

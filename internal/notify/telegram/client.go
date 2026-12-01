@@ -73,10 +73,16 @@ type Client struct {
 // New uses the Telegram Bot API and reads the credential files on first use.
 // Subsequent operations poll both files at most once a second.
 func New(botTokenFile, chatIDFile string) *Client {
+	return NewWithTransport(botTokenFile, chatIDFile, nil)
+}
+
+// NewWithTransport uses a supplied HTTP transport, keeping the Bot API origin,
+// timeout and redirect policy.
+func NewWithTransport(botTokenFile, chatIDFile string, transport http.RoundTripper) *Client {
 	return &Client{
 		baseURL: "https://api.telegram.org",
 		http: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: 10 * time.Second, Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -125,9 +131,7 @@ func (c *Client) send(ctx context.Context, part Part, quiet bool) Outcome {
 	if outcome.Code == Rejected {
 		params.ParseMode = ""
 		params.Text = html.UnescapeString(part.Text)
-		if fallback := c.sendOnce(ctx, creds.token, params); fallback.Code == OK {
-			return fallback
-		}
+		return c.sendOnce(ctx, creds.token, params)
 	}
 	return outcome
 }
