@@ -98,9 +98,13 @@ func (e *Engine) logUnmatchedPatterns(ctx context.Context) {
 	for _, pattern := range slices.Sorted(maps.Keys(e.cfg.Modes)) {
 		matched := false
 		for _, c := range e.collections {
-			if !c.BuiltIn && (config.Match(pattern, c.Route) ||
-				c.Scope != "" && config.Match(pattern, c.Scope)) {
-				matched = true
+			if c.BuiltIn {
+				matched = c.Route != SelfTestCollection && pattern == c.Route
+			} else {
+				matched = config.Match(pattern, c.Route) ||
+					c.Scope != "" && config.Match(pattern, c.Scope)
+			}
+			if matched {
 				break
 			}
 		}

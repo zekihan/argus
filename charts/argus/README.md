@@ -197,6 +197,10 @@ Upstreams default to one incident per repository. The rendered ConfigMap
 contains the catalog and file paths for credentials. Kubernetes mounts the
 credential values from the named Secrets. Use `alerting.modes` to stage
 `probes/*` and `upstreams` in shadow independently of existing collections.
+The built-in gates `internet` and `apiserver` follow `alerting.mode` unless
+`alerting.modes` names them exactly. Set `internet: shadow` alongside
+`probes/*: shadow` to stage public probes and their gate together. Each
+dependent's mode must be at least as quiet as the gates it depends on.
 
 ## Compatibility
 

@@ -130,7 +130,7 @@ func TestModeGlobPrecedenceAndNamespacedMutes(t *testing.T) {
 
 func TestRejectAlertModeLouderThanGate(t *testing.T) {
 	for _, scope := range []string{"pgbackrest", "longhorn/volumes"} {
-		cfg := `{"alerting":{"mode":"shadow","modes":{"` + scope + `":"on","apiserver":"on"}},
+		cfg := `{"alerting":{"mode":"shadow","modes":{"` + scope + `":"on"}},
 			"checks":{
 				"pgbackrest":{"clusters":[{"namespace":"database","name":"pg","repos":{"repo1":{}}}]},
 				"longhorn":{"namespace":"longhorn-system","maxBackupAgeSeconds":3600,"systemBackupMaxAgeSeconds":3600,"expectedPVCs":["app/data"]}
@@ -141,5 +141,32 @@ func TestRejectAlertModeLouderThanGate(t *testing.T) {
 			!strings.Contains(err.Error(), "alert mode exceeds gate apiserver") {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestBuiltInGateModeOrdering(t *testing.T) {
+	for _, tc := range []struct{ name, modes, wantError string }{
+		{"Kubernetes check louder than API gate", `"apiserver":"shadow"`, "nodes: alert mode exceeds gate apiserver"},
+		{"Kubernetes check shadows API gate", `"apiserver":"shadow","nodes":"shadow"`, ""},
+		{"public probe louder than internet gate", `"internet":"shadow"`, "probes/public/tcp: alert mode exceeds gate internet"},
+		{"public probe shadows internet gate", `"internet":"shadow","probes/*":"shadow"`, ""},
+		{"broad glob leaves built-ins on", `"*":"shadow","nodes":"on","probes/*":"on"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := probeConfigFiles(t, `{
+				"alerting":{"mode":"on","modes":{`+tc.modes+`}},
+				"checks":{"nodes":{"expected":["node-1"]}},
+				"probes":{"groupFiles":GROUP_FILES}
+			}`, map[string]string{
+				"public": `{"name":"public","items":[{"name":"tcp","kind":"tcp","address":"public.example.com:443"}]}`,
+			})
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("got %v, want %q", err, tc.wantError)
+			}
+		})
 	}
 }

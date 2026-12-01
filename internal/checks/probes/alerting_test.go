@@ -26,10 +26,20 @@ const lanProbe = "probes/ingress/lan-ipv6"
 
 func TestProbeItemGatesAndShadowModeWhileAPIServerPages(t *testing.T) {
 	cfg := loadGroups(t, config.Probes{}, config.Alerting{
-		Mode: config.ModeOn, Modes: map[string]string{"probes/*": config.ModeShadow},
+		Mode: config.ModeOn, Modes: map[string]string{
+			"*":                 config.ModeOff,
+			"probes/*":          config.ModeShadow,
+			config.InternetGate: config.ModeShadow,
+		},
 		GroupWaitSeconds: new(1),
 		Policies: map[string]config.PolicyOverride{
 			"fast": {
+				DimensionOverride: config.DimensionOverride{
+					AfterSeconds: new(0),
+					MinFailures:  new(1),
+				},
+			},
+			"ingress": {
 				DimensionOverride: config.DimensionOverride{
 					AfterSeconds: new(0),
 					MinFailures:  new(1),
@@ -96,6 +106,12 @@ func TestProbeItemGatesAndShadowModeWhileAPIServerPages(t *testing.T) {
 		delivery.Go(func() { e.RunDelivery(ctx) })
 		defer func() { cancel(); delivery.Wait() }()
 		assertAPIServerPage(t, bot.sent)
+		synctest.Wait()
+		select {
+		case part := <-bot.sent:
+			t.Fatalf("unexpected page: %s", part.Text)
+		default:
+		}
 		assertProbeIncidents(t, e.IncidentViews(time.Now(), 20).Open)
 	})
 }
@@ -106,8 +122,9 @@ func assertAPIServerPage(t *testing.T, sent <-chan telegram.Part) {
 	for {
 		select {
 		case part := <-sent:
-			if strings.Contains(part.Text, "probes/paths") {
-				t.Fatalf("shadow probe sent a real page: %s", part.Text)
+			if strings.Contains(part.Text, "probes/paths") ||
+				strings.Contains(part.Text, config.InternetGate) {
+				t.Fatalf("shadow scope sent a real page: %s", part.Text)
 			}
 			if strings.Contains(part.Text, config.APIServerGate) {
 				return
@@ -133,9 +150,11 @@ func assertProbeIncidents(t *testing.T, incidents []alert.IncidentView) {
 			t.Fatalf("%s was not suppressed by %s: %+v", key, expected, i)
 		}
 	}
-	i := byItem["probes/paths/independent"]
-	if i.Mode != config.ModeShadow || i.Shadow.At.IsZero() || !i.Real.At.IsZero() {
-		t.Fatalf("independent probe did not fire only in shadow: %+v", i)
+	for _, key := range []string{config.InternetGate, "probes/paths/independent"} {
+		i := byItem[key]
+		if i.Mode != config.ModeShadow || i.Shadow.At.IsZero() || !i.Real.At.IsZero() {
+			t.Fatalf("%s did not fire only in shadow: %+v", key, i)
+		}
 	}
 }
 

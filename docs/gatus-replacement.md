@@ -1061,7 +1061,7 @@ Two release checks cover this:
   },
   "alerting": {
     "mode": "on",
-    "modes": {"doh": "shadow", "probes/*": "shadow", "upstreams": "shadow"},
+    "modes": {"doh": "shadow", "probes/*": "shadow", "internet": "shadow", "upstreams": "shadow"},
     "source": "cluster-1",
     "statusURL": "https://status.noqer.com/",
     "telegram": {"botTokenFile": "/etc/argus/telegram/token", "chatIDFile": "/etc/argus/telegram/chat_id"},
@@ -1121,9 +1121,11 @@ A group file (one per group, strict JSON):
   - In `shadow`, Argus runs the real policies and incidents and records every message it would
     send (*Shadow and promotion*), but sends nothing. Shadow uses the same policies as `on`, so
     promotion changes delivery only.
-  - Built-in items (`internet`, `apiserver`, the self-test) follow the global `mode`. The
-    `internet` gate is enabled in milestone 2, with the resolver egress it needs; in milestone 1
-    no collection depends on it.
+  - The built-in gates `internet` and `apiserver` follow the global `mode` unless `alerting.modes`
+    names them exactly. Globs apply to collections and probe groups. Every dependent must be at
+    least as quiet as each gate on its path. Set both `internet` and `probes/*` to `shadow` to stage
+    probes while `apiserver` follows the global `on` mode. The self-test runs in every mode and
+    ignores scope overrides.
   - `off` means no incidents and no messages at all, not even test messages. The self-test still
     runs, since it never notifies, and `/watchdog` leaves out the notifier conditions. That is what
     an edge image sees against a released chart without alerting config.
@@ -1476,6 +1478,7 @@ retirement begins, rollback means redeploying Gatus from Git history.
    disabled by default.
 10. **Homelab wiring, in shadow with the retuned policies.**
    - Generate the probe groups and the mapping file from the frozen baseline (step 5).
+   - Set `internet` to `shadow` alongside `probes/*` in `alerting.modes`.
    - Add the route-coverage test with its 3 new probes and 8 exemptions.
    - Add the Argus identity with exact-path constraints, the OAuth subject, the CA mount and the
      network grants, alongside Gatus's.
@@ -1498,7 +1501,7 @@ retirement begins, rollback means redeploying Gatus from Git history.
      zero, point a test DNS record at a wrong address, present an unknown SSH host key, stop
      vmalert-logs.
 12. **Cutover.**
-    - Set the probe groups, `upstreams` and `doh` to `on` in `alerting.modes`; DoH's
+    - Set the probe groups, `internet`, `upstreams` and `doh` to `on` in `alerting.modes`. DoH's
       `cloudflare` gate pages from now on. `/v1/checks` reports each scope's effective mode, and
       all of them must read `on` before Gatus is silenced. The delivery test must deliver its
       firing and resolved messages.
@@ -1506,7 +1509,7 @@ retirement begins, rollback means redeploying Gatus from Git history.
       and retirement follow without an overlap period. In the same step, a Semaphore run drops
       `VictoriaLogsDown` from vmalert (*One owner per signal*).
     - Until the first retirement step, rollback is reverting that Gatus push and confirming it
-      reconciled, then setting the probe scopes and `doh` back to `shadow`.
+      reconciled, then setting the probe scopes, `internet` and `doh` back to `shadow`.
 13. **Consumers.**
     - SDash adapter release, its values, service tile and egress;
     - the two skills;

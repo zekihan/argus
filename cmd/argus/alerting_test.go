@@ -1,9 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +17,7 @@ import (
 
 	"github.com/zekihan/argus/internal/alert"
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/server"
 )
 
 func TestAlertCollectionsRequiresRegisteredCheckSettings(t *testing.T) {
@@ -26,6 +32,55 @@ func TestAlertCollectionsRequiresRegisteredCheckSettings(t *testing.T) {
 	}
 	if _, err := alertCollections(config.Config{}, r, config.Alerting{}, false); err == nil {
 		t.Fatal("missing check settings accepted")
+	}
+}
+
+func TestChecksReportsBuiltInGateModes(t *testing.T) {
+	const token = "checks-api-token-for-local-testing"
+	dir := t.TempDir()
+	group := filepath.Join(dir, "probes-local.json")
+	configFile := filepath.Join(dir, "config.json")
+	tokenFile := filepath.Join(dir, "token")
+	for path, content := range map[string]string{
+		group: `{"name":"local","items":[{"name":"tcp","kind":"tcp","address":"127.0.0.1:80"}]}`,
+		configFile: fmt.Sprintf(`{"alerting":{"mode":"on","modes":{"apiserver":"shadow","internet":"off","argus":"off"}},
+			"probes":{"groupFiles":[%q]},"tokenFile":%q}`, group, tokenFile),
+		tokenFile: token,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	r, err := buildRunner(cfg, nil, logger, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildAlerting(t.Context(), cfg, r, nil, true, logger, nil); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/checks", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler(r, cfg.APITokens(), nil, nil).ServeHTTP(response, req)
+	var body struct {
+		Values struct {
+			Modes map[string]string `json:"alertingModes"`
+		} `json:"values"`
+	}
+	want := map[string]string{
+		config.APIServerGate: config.ModeShadow, config.InternetGate: config.ModeOff,
+		alert.SelfTestCollection: config.ModeOn, "probes/local": config.ModeOn,
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(body.Values.Modes, want) {
+		t.Fatalf("alertingModes = %v, want %v", body.Values.Modes, want)
 	}
 }
 
