@@ -207,8 +207,14 @@ func (a *Alerting) GroupWait() time.Duration {
 }
 
 // EffectiveMode prefers an exact route or check, followed by the glob with
-// the most literal characters. Lexical order breaks ties.
+// the most literal characters. Lexical order breaks ties. Built-in gates
+// accept only exact route overrides.
 func (a *Alerting) EffectiveMode(scope, check string) string {
+	defaultMode := orDefaultString(a.Mode, ModeOff)
+	switch scope {
+	case APIServerGate, InternetGate:
+		return orDefaultString(a.Modes[scope], defaultMode)
+	}
 	for _, name := range []string{scope, check} {
 		if mode := a.Modes[name]; name != "" && mode != "" {
 			return mode
@@ -228,7 +234,7 @@ func (a *Alerting) EffectiveMode(scope, check string) string {
 	if best >= 0 {
 		return a.Modes[pattern]
 	}
-	return orDefaultString(a.Mode, ModeOff)
+	return defaultMode
 }
 
 func globSpecificity(pattern string) int {
@@ -482,12 +488,11 @@ func (c *Config) validateAlerting() error {
 	if err != nil {
 		return err
 	}
-	global := modeRank(alerts.EffectiveMode("", ""))
 	graph := map[string][]string{APIServerGate: nil}
-	gateModes := map[string]int{APIServerGate: global}
+	gateModes := map[string]int{APIServerGate: modeRank(alerts.EffectiveMode(APIServerGate, ""))}
 	if len(c.Probes.Groups()) != 0 {
 		graph[InternetGate] = nil
-		gateModes[InternetGate] = global
+		gateModes[InternetGate] = modeRank(alerts.EffectiveMode(InternetGate, ""))
 	}
 	for _, subject := range subjects {
 		if subject.gate == "" {

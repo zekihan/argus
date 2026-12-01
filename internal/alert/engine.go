@@ -315,7 +315,7 @@ func (e *Engine) SchedulerFailed(ctx context.Context) {
 
 func (e *Engine) register(spec Collection) {
 	mode := e.cfg.EffectiveMode(spec.Route, spec.Scope)
-	if spec.BuiltIn {
+	if spec.Route == SelfTestCollection {
 		mode = e.cfg.EffectiveMode("", "")
 	}
 	c := &collectionState{

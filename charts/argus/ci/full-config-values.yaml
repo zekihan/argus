@@ -54,7 +54,8 @@
   "alerting": {
     "mode": "shadow",
     "modes": {
-      "doh": "shadow"
+      "doh": "shadow",
+      "internet": "shadow"
     },
     "source": "example-cluster",
     "statusURL": "https://status.example.com/",
