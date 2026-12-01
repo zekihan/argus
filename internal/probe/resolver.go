@@ -13,6 +13,18 @@ type publicResolver struct {
 	dialer  Dialer
 }
 
+const (
+	dnsHedgeDelay  = 500 * time.Millisecond
+	maxDNSAttempts = 2 // Per record type.
+)
+
+type lookupAnswer struct {
+	server     int
+	addresses  []netip.Addr
+	err        error
+	definitive bool
+}
+
 // NewResolver selects the probe resolver. Cluster uses the pod's resolver
 // configuration with Go DNS unless the caller supplies a cluster resolver.
 //
@@ -87,30 +99,77 @@ func (r *publicResolver) lookup(
 	if err != nil {
 		return nil, err
 	}
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		deadline = time.Now().Add(10 * time.Second)
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, DefaultTimeout)
+		defer cancel()
 	}
-	for i, server := range r.servers {
-		budget := time.Until(deadline) / time.Duration(len(r.servers)-i)
-		child, cancel := context.WithTimeout(ctx, budget)
-		response, exchangeErr := q.exchange(child, r.dialer, server, dnsTCP, nil)
-		cancel()
-		switch {
-		case exchangeErr != nil:
-			err = exchangeErr
-		case response.Truncated:
-			err = errInvalidDNS
-		case response.RCode == 0:
-			return response.Addresses(true), nil
-		case response.RCode == 3: // NXDOMAIN is definitive.
-			return nil, errDNSRCode
-		default:
-			err = errDNSRCode
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	answers := make(chan lookupAnswer, maxDNSAttempts)
+	launch := func(index int) {
+		// Leave time for later servers if all current attempts stall.
+		waves := (len(r.servers) - index + maxDNSAttempts - 1) / maxDNSAttempts
+		budget := time.Until(deadline) / time.Duration(waves)
+		go func() {
+			child, stop := context.WithTimeout(ctx, budget)
+			defer stop()
+			answers <- r.queryServer(child, q, index)
+		}()
+	}
+
+	launch(0)
+	timer := time.NewTimer(dnsHedgeDelay)
+	defer timer.Stop()
+	for next, active := 1, 1; active != 0; {
+		var hedge <-chan time.Time
+		if next < len(r.servers) && active < maxDNSAttempts {
+			hedge = timer.C
 		}
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-hedge:
+			launch(next)
+			next++
+			active++
+		case answer := <-answers:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if answer.definitive {
+				return answer.addresses, answer.err
+			}
+			if answer.server == len(r.servers)-1 {
+				err = answer.err
+			}
+			active--
+			if next < len(r.servers) {
+				launch(next)
+				next++
+				active++
+				timer.Reset(dnsHedgeDelay)
+			}
 		}
 	}
 	return nil, err
+}
+
+func (r *publicResolver) queryServer(ctx context.Context, q dnsQuestion, index int) lookupAnswer {
+	response, err := q.exchange(ctx, r.dialer, r.servers[index], dnsTCP, nil)
+	answer := lookupAnswer{server: index, err: err}
+	if err != nil {
+		return answer
+	}
+	switch {
+	case response.Truncated:
+		answer.err = errInvalidDNS
+	case response.RCode == 0:
+		answer.addresses, answer.definitive = response.Addresses(true), true
+	default:
+		answer.err = errDNSRCode
+		answer.definitive = response.RCode == 3 // NXDOMAIN is definitive.
+	}
+	return answer
 }

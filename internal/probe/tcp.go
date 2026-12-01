@@ -173,30 +173,20 @@ func (p *tcpProbe) resolve(ctx context.Context, dimensions map[string]string) []
 
 func (p *tcpProbe) run(ctx context.Context, attempt Attempt) map[string]string {
 	dimensions := tcpDimensions()
-	addresses := p.resolve(ctx, dimensions)
-	if len(addresses) == 0 {
-		return dimensions
-	}
-
-	conn, err := p.connect(ctx, attempt, addresses)
+	conn, err := openTarget(ctx, attempt, p, dimensions)
 	if err != nil {
-		dimensions[dimConnect] = failureCode(ctx, err, "connect_failed")
 		return dimensions
 	}
 	defer func() { _ = conn.Close() }()
-	dimensions[dimConnect] = result.OK
 	if p.config.Send != "" || p.config.ExpectPrefix != "" || p.config.ExpectContains != "" {
+		start := attempt.now()
 		dimensions[dimReply] = p.reply(ctx, conn)
+		attempt.recordPhase(phaseResponse, start)
 		if !result.Healthy(dimensions[dimReply]) {
 			return dimensions
 		}
 	}
-	if p.config.MaxLatencyMs > 0 {
-		dimensions[dimLatency] = result.OK
-		if attempt.Elapsed() > time.Duration(p.config.MaxLatencyMs)*time.Millisecond {
-			dimensions[dimLatency] = "latency_exceeded"
-		}
-	}
+	latency(attempt, p.config.MaxLatencyMs, dimensions)
 	return dimensions
 }
 

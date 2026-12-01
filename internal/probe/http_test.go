@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,11 +12,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zekihan/argus/internal/result"
@@ -123,6 +126,72 @@ func TestHTTPConnectToAndHTTP2(t *testing.T) {
 	if connections.Load() != 2 {
 		t.Fatalf("got %d successful requests", connections.Load())
 	}
+}
+
+func TestHTTPSPhaseTimings(t *testing.T) {
+	fixture, ca := tlsFixture(t, http.NotFoundHandler(), nil, false)
+	synctest.Test(t, func(t *testing.T) {
+		resolver := resolveFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+			<-time.After(2 * time.Millisecond)
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		})
+		cfg := &tls.Config{Certificates: fixture.TLS.Certificates, MinVersion: tls.VersionTLS12}
+		dialer := probeDialFunc(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-time.After(4 * time.Millisecond)
+			client, peer := net.Pipe()
+			go serveTimedHTTPS(ctx, peer, cfg)
+			return client, nil
+		})
+		opts := TLSOptions{CAFile: ca}
+		check, err := NewHTTP(HTTPConfig{
+			URL: "https://example.com/", TLSOptions: opts,
+			Body: []BodyAssertion{{Text: new("ok")}},
+		}, resolver, dialer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := Attempt{StartedAt: time.Now(), details: &Details{}}
+		expectDimensions(t, check(t.Context(), attempt), map[string]string{
+			dimResolve: result.OK, dimConnect: result.OK, dimTLS: result.OK,
+			dimStatus: result.OK, dimBody: result.OK,
+		})
+		timings := attempt.details.Timings
+		for _, phase := range []struct {
+			name string
+			got  *float64
+			want float64
+		}{
+			{"resolve", timings.ResolveMS, 2},
+			{"connect", timings.ConnectMS, 4},
+			{"tls", timings.TLSMS, 8},
+			{"response", timings.ResponseMS, 48},
+		} {
+			if phase.got == nil || *phase.got != phase.want {
+				t.Errorf("%s timing = %v, want %g ms", phase.name, phase.got, phase.want)
+			}
+		}
+		if elapsed := attempt.Elapsed(); elapsed != 62*time.Millisecond {
+			t.Errorf("elapsed = %s, want sum of phases (62ms)", elapsed)
+		}
+	})
+}
+
+func serveTimedHTTPS(ctx context.Context, peer net.Conn, cfg *tls.Config) {
+	defer peer.Close()
+	<-time.After(8 * time.Millisecond)
+	wire := tls.Server(peer, cfg)
+	if err := wire.HandshakeContext(ctx); err != nil {
+		return
+	}
+	req, err := http.ReadRequest(bufio.NewReader(wire))
+	if err != nil {
+		return
+	}
+	_ = req.Body.Close()
+	<-time.After(16 * time.Millisecond)
+	_, _ = io.WriteString(wire, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+	<-time.After(32 * time.Millisecond)
+	_, _ = io.WriteString(wire, "ok")
 }
 
 func TestHTTPRedirects(t *testing.T) {

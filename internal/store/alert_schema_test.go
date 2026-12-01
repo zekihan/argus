@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/zekihan/argus/internal/result"
 )
 
 func TestAlertMigrationFromSchemaOne(t *testing.T) {
@@ -13,6 +15,7 @@ func TestAlertMigrationFromSchemaOne(t *testing.T) {
 	writeSchemaOne(t, path)
 	db := openTestStore(t, path, false)
 	defer closeTestStore(t, db)
+	assertMigratedHistory(t, db)
 	at := time.Now().UTC()
 	if err := db.WriteAlerts(t.Context(), AlertWrite{
 		Incidents: []Incident{
@@ -56,6 +59,15 @@ func TestAlertMigrationFromSchemaOne(t *testing.T) {
 	}
 }
 
+func assertMigratedHistory(t *testing.T, db *Store) {
+	t.Helper()
+	rows, err := db.History(t.Context(), ItemKey{Collection: "legacy", Item: "probe"}, nil, 1)
+	if err != nil || len(rows) != 1 || !rows[0].Healthy ||
+		rows[0].Timings != (result.PhaseTimings{}) {
+		t.Fatalf("migrated history: %v, %v", rows, err)
+	}
+}
+
 func writeSchemaOne(t *testing.T, path string) {
 	t.Helper()
 	previous, err := openDB(path, "rwc")
@@ -67,6 +79,11 @@ func writeSchemaOne(t *testing.T, path string) {
 	}
 	if _, err := previous.ExecContext(t.Context(), `INSERT INTO meta (key, value)
 		VALUES ('schemaVersion', '1'), ('minReaderVersion', '1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := previous.ExecContext(t.Context(), `INSERT INTO samples
+		(collection, item, started_at, ended_at, healthy, failures, latency_ns)
+		VALUES ('legacy', 'probe', 1, 2, 1, 'null', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := previous.Close(); err != nil {
@@ -127,8 +144,8 @@ func TestOutboxAndLedgerOnAdditiveFutureSchema(t *testing.T) {
 		ID: 3, CreatedAt: at, Kind: "future", Text: "existing part",
 		IncidentIDs: []int64{1}, Effects: json.RawMessage(`{}`),
 	}
-	execTestSQL(t, db, `ALTER TABLE outbox ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';
-		UPDATE meta SET value = '3' WHERE key = 'schemaVersion';`)
+	execTestSQL(t, db, `ALTER TABLE outbox ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';`)
+	execTestSQL(t, db, `UPDATE meta SET value = ? WHERE key = ?`, schemaVersion+1, schemaKey)
 	if err := db.WriteAlerts(t.Context(), AlertWrite{Enqueue: []OutboxPart{part}}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +153,7 @@ func TestOutboxAndLedgerOnAdditiveFutureSchema(t *testing.T) {
 
 	db = openTestStore(t, path, false)
 	defer closeTestStore(t, db)
-	if db.Health().SchemaVersion != 3 {
+	if db.Health().SchemaVersion != schemaVersion+1 {
 		t.Fatal(db.Health())
 	}
 	assertOutboxAndLedgerWrites(t, db, part)

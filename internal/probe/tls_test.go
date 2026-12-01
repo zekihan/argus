@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,6 +62,28 @@ func TestTLSProbe(t *testing.T) {
 				dimResolve: result.NA, dimConnect: result.OK, dimTLS: tc.tls,
 				dimCertificate: tc.cert, dimLatency: tc.timing,
 			})
+		})
+	}
+}
+
+func TestTLSHandshakeReset(t *testing.T) {
+	for _, readErr := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET} {
+		t.Run(readErr.Error(), func(t *testing.T) {
+			dialer := probeDialFunc(func(context.Context, string, string) (net.Conn, error) {
+				return &testConn{Reader: errIO{err: readErr}, Writer: io.Discard}, nil
+			})
+			check, err := NewTLS(TLSConfig{Address: "192.0.2.1:443"}, nil, dialer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt := Attempt{StartedAt: time.Now(), details: &Details{}}
+			expectDimensions(t, check(t.Context(), attempt), map[string]string{
+				dimConnect: result.OK, dimTLS: "reset",
+			})
+			timings := attempt.details.Timings
+			if timings.ConnectMS == nil || timings.TLSMS == nil || timings.ResponseMS != nil {
+				t.Fatalf("TLS reset timings: %+v", timings)
+			}
 		})
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	schemaKey     = "schemaVersion"
 	minReaderKey  = "minReaderVersion"
 	importKey     = "ledgerImportCount"
@@ -67,6 +67,7 @@ var migrations = [...]string{
 		incident_ids TEXT NOT NULL, effects TEXT NOT NULL
 	);
 	CREATE INDEX outbox_order ON outbox (created_at, id);`,
+	`ALTER TABLE samples ADD COLUMN timings TEXT;`,
 }
 
 func readVersion(ctx context.Context, db *sql.DB) (int, error) {

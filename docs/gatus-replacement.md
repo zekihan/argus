@@ -165,6 +165,11 @@ rejected.
 Every probe opens new connections (no keep-alive), so each sample measures DNS, TCP and TLS on the
 current path; this replaces the `Connection: close` header Gatus needed for mTLS.
 
+The public resolver starts A and AAAA lookups in parallel for dual-stack probes. Each lookup
+tries the next configured resolver after 500 ms without an answer, or immediately after a
+retryable error, with at most two concurrent attempts per record type. The first validated
+answer, including a definitive negative response, cancels its other attempts.
+
 **Scheduling.** Probes start at a deterministic per-item offset within their interval, so a
 restart or a nightly edge rollout doesn't fire all of them at once.
 - They run from a bounded, coalescing queue: an item is never queued twice, and a late item runs
@@ -215,6 +220,13 @@ maintained by hand.
 
 A dimension that doesn't apply (no TLS on plain HTTP, `resolve` with `connectTo`, no latency
 expectation) is `n/a`.
+
+HTTP, TCP, TLS and SSH probes report numeric phase durations under `values.timings` on the item
+route and under `timings` on each history sample. The keys are `resolveMs`, `connectMs`, `tlsMs`
+and `responseMs`, with only attempted phases included. HTTP adds each phase across redirects
+and includes any body read for assertions in the response time. TCP measures its optional
+exchange and SSH measures the version and key exchange as response time. A reset or EOF during
+an ordinary TLS handshake reports `reset`.
 
 A TCP probe can use `expectContains` to match a case-sensitive substring anywhere in the first
 4 KiB of the reply. The Redis probe sends `PING\r\n` and sets `expectContains: NOAUTH` to
@@ -750,7 +762,7 @@ Longhorn inventory doesn't expect a backup of it.
 
 | Table | Holds | Kept |
 |---|---|---|
-| `samples` | per probe every sample, per collection item each change: time, verdict, failing dimensions with reason codes, latency | 7 days, pruned hourly |
+| `samples` | per probe every sample, per collection item each change: time, verdict, failing dimensions with reason codes, latency and optional probe phase timings | 7 days, pruned hourly |
 | `rollups` | per item and hour: seconds observed and healthy, failure count, latency summary | 7 days |
 | `items` | per item: current verdict, `lastFailureAt` | while the item exists |
 | `incidents` | open and recently closed incidents with observed, suppression and delivery state | open ones; closed ones for 7 days |

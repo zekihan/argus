@@ -52,7 +52,11 @@ func (g *Groups) Publish(ctx context.Context, sample probe.Sample) {
 	t := g.targets[sample.ItemID]
 	item := result.Item{
 		Target: t.name, Results: sample.Dimensions, Latency: &sample.Latency,
-		Values: map[string]any{"durationSeconds": sample.Latency.Seconds()},
+		Values:  map[string]any{"durationSeconds": sample.Latency.Seconds()},
+		Timings: sample.Details.Timings,
+	}
+	if item.Timings != (result.PhaseTimings{}) {
+		item.Values["timings"] = item.Timings
 	}
 	if !sample.Details.CertificateNotAfter.IsZero() {
 		item.Values["certificateNotAfter"] = sample.Details.CertificateNotAfter.UTC()

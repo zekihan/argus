@@ -70,7 +70,7 @@ func (r *Runner) PublishScheduled(
 
 	sample := store.Sample{
 		Collection: route, Item: item.Target, StartedAt: start, EndedAt: end,
-		ValidFor: state.maxAge, EveryAttempt: true, Latency: item.Latency,
+		ValidFor: state.maxAge, EveryAttempt: true, Latency: item.Latency, Timings: item.Timings,
 	}
 	setSampleResults(&sample, item.Results, result.OK, nil)
 	batch := store.Batch{

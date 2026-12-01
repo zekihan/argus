@@ -56,6 +56,7 @@ type Details struct {
 	CertificateNotAfter time.Time
 	DomainExpiry        time.Time
 	DNSAnswers          []string
+	Timings             result.PhaseTimings
 }
 
 func (a Attempt) Elapsed() time.Duration { return max(a.now().Sub(a.StartedAt), 0) }

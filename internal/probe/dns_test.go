@@ -3,12 +3,14 @@ package probe
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zekihan/argus/internal/dnsmsg"
@@ -215,5 +217,84 @@ func TestPublicResolver(t *testing.T) {
 	}
 	if fixture.tcp.Load() != 3 || fixture.udp.Load() != 0 {
 		t.Errorf("DNS exchanges = %d TCP, %d UDP", fixture.tcp.Load(), fixture.udp.Load())
+	}
+}
+
+func TestPublicResolverHedges(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		wantCalls           int
+		elapsed             time.Duration
+		wantErr             error
+	}{
+		{"silent first", "timeout", "alias", 2, 500 * time.Millisecond, nil},
+		{"good first", "alias", "timeout", 1, 0, nil},
+		{"invalid first", "wrong-question", "alias", 2, 0, nil},
+		{"both refused", "refused", "refused", 2, 0, errDNSRCode},
+		{"both silent", "timeout", "timeout", 2, 3 * time.Second, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				testHedgedLookup(
+					t,
+					[]string{tc.first, tc.second},
+					tc.wantCalls,
+					tc.elapsed,
+					tc.wantErr,
+				)
+			})
+		})
+	}
+}
+
+func testHedgedLookup(
+	t *testing.T, replies []string, wantCalls int, elapsed time.Duration, wantErr error,
+) {
+	t.Helper()
+	servers := []string{"first", "second"}
+	calls := make(chan string, len(servers))
+	dialer := probeDialFunc(func(ctx context.Context, network, server string) (net.Conn, error) {
+		if network != dnsTCP {
+			t.Errorf("unexpected resolver protocol %s", network)
+		}
+		calls <- server
+		client, peer := net.Pipe()
+		go func() {
+			defer peer.Close()
+			query, err := dnsmsg.ReadTCP(peer)
+			if err != nil {
+				return
+			}
+			reply := dnsFixtureReply(query, true)
+			switch replies[slices.Index(servers, server)] {
+			case "timeout":
+				<-ctx.Done()
+			case "refused":
+				reply[3] |= 5
+				_ = dnsmsg.WriteTCP(peer, reply)
+			case "wrong-question":
+				reply[0] ^= 1
+				_ = dnsmsg.WriteTCP(peer, reply)
+			default:
+				_ = dnsmsg.WriteTCP(peer, reply)
+			}
+		}()
+		return client, nil
+	})
+	r := publicResolver{servers: servers, dialer: dialer}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	addresses, err := r.LookupNetIP(ctx, "ip4", "alias.example")
+	if !errors.Is(err, wantErr) || (wantErr == nil && len(addresses) != 2) {
+		t.Fatalf("lookup = (%v, %v), want error %v", addresses, err, wantErr)
+	}
+	if got := time.Since(start); got != elapsed {
+		t.Fatalf("lookup took %s, want %s", got, elapsed)
+	}
+	synctest.Wait()
+	if len(calls) != wantCalls || <-calls != servers[0] ||
+		(wantCalls == 2 && <-calls != servers[1]) {
+		t.Fatal("unexpected query sequence")
 	}
 }

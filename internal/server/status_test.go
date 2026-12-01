@@ -13,6 +13,7 @@ import (
 
 	"github.com/zekihan/argus/internal/alert"
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/status"
 	"github.com/zekihan/argus/internal/store"
 )
@@ -97,6 +98,9 @@ func TestHistoryPaginationCapsAndRetention(t *testing.T) {
 	for index := range count {
 		sample.StartedAt = now.Add(-time.Duration(count-index) * time.Minute)
 		sample.EndedAt = sample.StartedAt.Add(time.Second)
+		if index == count-1 {
+			sample.Timings = result.PhaseTimings{ConnectMS: new(2.5), ResponseMS: new(4.0)}
+		}
 		batch.Samples = append(batch.Samples, sample)
 	}
 	if err := db.Record(ctx, batch); err != nil {
@@ -123,12 +127,23 @@ func TestHistoryPaginationCapsAndRetention(t *testing.T) {
 		t.Fatalf("unexpected first page for %v, with %d samples and cursor %q",
 			first.ItemKey, len(first.Samples), first.NextBefore)
 	}
+	assertHistoryTimings(t, first.Samples)
 	second := requestHistory(t, handler, path+"?limit=500&before="+first.NextBefore)
 	if len(second.Samples) != count-100 || second.NextBefore != "" ||
 		!first.Samples[99].EndedAt.After(second.Samples[0].EndedAt) {
 		t.Fatalf("unexpected final page: %+v", second)
 	}
 	assertHistoryErrors(t, handler, db, path)
+}
+
+func assertHistoryTimings(t *testing.T, samples []status.Sample) {
+	t.Helper()
+	timings := samples[0].Timings
+	if timings.ConnectMS == nil || *timings.ConnectMS != 2.5 ||
+		timings.ResponseMS == nil || *timings.ResponseMS != 4 ||
+		samples[1].Timings != (result.PhaseTimings{}) {
+		t.Fatalf("unexpected history timings: %+v", samples[:2])
+	}
 }
 
 func assertHistoryErrors(t *testing.T, handler http.Handler, db *store.Store, path string) {
