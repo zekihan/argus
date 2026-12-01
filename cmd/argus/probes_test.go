@@ -41,7 +41,11 @@ func TestAccessProbeFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range cfg.Probes.Groups()[0].Items {
+	items := cfg.Probes.Groups()[0].Items
+	if len(items) != 3 {
+		t.Fatalf("loaded %d access probes, want 3", len(items))
+	}
+	for _, item := range items {
 		t.Run(item.Name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -151,7 +155,8 @@ func serveAccessFixture(w http.ResponseWriter, req *http.Request, echoSpoofedHea
 
 func serveAccessToken(w http.ResponseWriter, req *http.Request) {
 	id, secret, ok := req.BasicAuth()
-	if !ok || id != "fixture-client" || secret != "fixture-secret" ||
+	if req.Method != http.MethodPost || !ok || id != "fixture-client" ||
+		secret != "fixture-secret" ||
 		req.FormValue("grant_type") != "client_credentials" ||
 		req.FormValue("scope") != "authelia.bearer.authz" {
 		w.WriteHeader(http.StatusBadRequest)
