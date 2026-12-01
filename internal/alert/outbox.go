@@ -140,7 +140,11 @@ func (e *Engine) drainOutbox(ctx context.Context) {
 func (e *Engine) restorePart(ctx context.Context, row store.OutboxPart) {
 	d := e.delivery
 	p := &queuedPart{OutboxPart: row}
-	if err := json.Unmarshal(row.Effects, &p.Effects); err != nil {
+	if row.InvalidIncidentIDs {
+		e.logger.WarnContext(ctx, "Alert outbox incident IDs unavailable",
+			slog.String("code", "invalid_outbox_incident_ids"),
+			slog.Int64("partId", row.ID))
+	} else if err := json.Unmarshal(row.Effects, &p.Effects); err != nil {
 		p.Effects = nil
 		e.logger.WarnContext(ctx, "Alert outbox effects unavailable",
 			slog.String("code", "invalid_outbox_effects"),

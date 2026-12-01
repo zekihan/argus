@@ -1,10 +1,12 @@
 package alert
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -476,6 +478,46 @@ func TestUnknownOutboxEffectsReplayAsText(t *testing.T) {
 	s.delivery(bot.client, false)
 	if !s.sendOne() || len(s.storedOutbox()) != 0 || bot.sent()[0].Text != part.Text {
 		t.Fatal(bot.sent())
+	}
+}
+
+func TestMalformedOutboxIncidentIDsReplayAsText(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.persist()
+	const corruptOutbox = `INSERT INTO outbox (id, created_at, kind, quiet, text, incident_ids, effects)
+		VALUES (7, 0, 'future', 0, 'old part', '{"ids":[1]}', '[{"id":1,"kind":"firing"}]'),
+		(8, 0, 'future', 0, 'mixed ids', '[42,"invalid"]', '[]'),
+		(9, 0, 'future', 1, 'truncated ids', '[', '[]');
+		INSERT INTO incidents (id, collection, item, active, document)
+		VALUES (42, 'check', '', 0, 'not an incident');`
+	execScenarioSQL(t, s, corruptOutbox)
+	s.start()
+	var logs bytes.Buffer
+	s.e.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	bot := newFakeBot(t)
+	s.delivery(bot.client, false)
+	s.sample(testCheck, testDim)
+	s.tick()
+	for _, want := range []string{"old part", "mixed ids", "truncated ids", testCheck} {
+		before := len(bot.sent())
+		if !s.sendOne() || !strings.Contains(bot.sent()[before].Text, want) {
+			t.Fatal(bot.sent())
+		}
+	}
+	if parts := s.storedOutbox(); len(parts) != 0 {
+		t.Fatal(parts)
+	}
+	if strings.Count(logs.String(), "code=invalid_outbox_incident_ids") != 3 {
+		t.Fatal(logs.String())
+	}
+	rows, err := s.db.Notifications(t.Context(), 0, 10)
+	if err != nil || len(rows) != 4 {
+		t.Fatal(rows, err)
+	}
+	for _, row := range rows[:3] {
+		if len(row.IncidentIDs) != 0 {
+			t.Fatal(row)
+		}
 	}
 }
 
