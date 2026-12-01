@@ -52,6 +52,24 @@ pbs:
 # ledger; it is kept on uninstall and never pruned by Argo CD.
 state:
   configMapName: argus-state
+  configMap:
+    enabled: true
+  existingConfigMap: ""
+
+store:
+  enabled: false
+  path: /data/argus.db
+  retentionDays: 7
+  # Set to {} to import from state.configMapName in the release namespace.
+  importLedgerFrom: null
+  nodeLossTolerationSeconds: 30
+  persistence:
+    size: 2Gi
+    # storageClassName: longhorn
+    accessModes: [ReadWriteOncePod]
+    existingClaim: ""
+    annotations: {}
+    labels: {}
 
 # Global timing; each check may override intervalSeconds,
 # collectionTimeoutSeconds and maxSampleAgeSeconds. metricsAddress is the

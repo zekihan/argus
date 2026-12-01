@@ -2,7 +2,8 @@
 RBAC is rendered from the enabled checks; a disabled check gets nothing.
 ClusterRole (get, list): cluster-wide discovery and objects carrying no
 credentials. Namespace Roles (list): only where pod or controller specs would
-otherwise be readable cluster-wide. get/update on the state ConfigMap only.
+otherwise be readable cluster-wide. The legacy ledger needs get/update on
+its ConfigMap, and the SQLite import only needs get on its source.
 No Secrets, pods or nodes/proxy anywhere.
 */ -}}
 {{- if .Values.checks.pvcs.enabled }}
@@ -84,32 +85,47 @@ subjects:
     name: {{ $sa }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
-{{- if .Values.checks.pgbackrest.enabled }}
+{{- $ledgerName := "" }}
+{{- $ledgerNamespace := .Release.Namespace }}
+{{- $ledgerRoleName := printf "%s-state" (include "argus.fullname" .) }}
+{{- $ledgerVerbs := list "get" "update" }}
+{{- if .Values.store.enabled }}
+{{- with include "argus.storeImport" . }}
+{{- $source := fromJson . }}
+{{- $ledgerName = $source.name }}
+{{- $ledgerNamespace = $source.namespace }}
+{{- $ledgerRoleName = include "argus.rbacName" (list $ "-import") }}
+{{- $ledgerVerbs = list "get" }}
+{{- end }}
+{{- else if .Values.checks.pgbackrest.enabled }}
+{{- $ledgerName = include "argus.ledgerConfigMap" . }}
+{{- end }}
+{{- if $ledgerName }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "argus.fullname" . }}-state
-  namespace: {{ .Release.Namespace }}
+  name: {{ $ledgerRoleName }}
+  namespace: {{ $ledgerNamespace }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [{{ .Values.state.configMapName | quote }}]
-    verbs: [get, update]
+    resourceNames: [{{ $ledgerName | quote }}]
+    verbs: {{ $ledgerVerbs | toJson }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "argus.fullname" . }}-state
-  namespace: {{ .Release.Namespace }}
+  name: {{ $ledgerRoleName }}
+  namespace: {{ $ledgerNamespace }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "argus.fullname" . }}-state
+  name: {{ $ledgerRoleName }}
 subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
