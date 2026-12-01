@@ -106,6 +106,7 @@ func TestModeGlobPrecedenceAndNamespacedMutes(t *testing.T) {
 	for pattern, name := range map[string]string{
 		"cronjobs/*": "cronjobs/ns/backup", "pgbackrest/*": "pgbackrest/ns/repo",
 		"longhorn/volumes/*": "longhorn/volumes/ns/pvc",
+		"probes?public":      "probes/public", "probes?pub*": "probes/public",
 	} {
 		if !Match(pattern, name) {
 			t.Fatalf("%q does not match %q", pattern, name)

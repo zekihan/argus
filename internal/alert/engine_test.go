@@ -363,6 +363,26 @@ func TestMaintenanceBoundariesAndRestart(t *testing.T) {
 	s.expect(kindResolved)
 }
 
+func TestMaintenanceScopesMatchAcrossSlashes(t *testing.T) {
+	spec := collection("longhorn/volumes/ns", 0, 0, 1)
+	spec.Scope = "checks/volumes"
+	for _, pattern := range []string{"longhorn*", "checks?volumes"} {
+		t.Run(pattern, func(t *testing.T) {
+			s := newScenario(t, spec)
+			s.cfg.Maintenance = []config.Maintenance{{
+				Name: "work", Weekdays: []string{"mon"}, Start: "06:00", Minutes: 10,
+				Scope: []string{pattern},
+			}}
+			s.start()
+			s.sample(spec.Route, testDim)
+			s.empty()
+			s.at(10)
+			s.sample(spec.Route, testDim)
+			s.expect(kindFiring)
+		})
+	}
+}
+
 func TestRestartWindowAndFreshResolution(t *testing.T) {
 	for _, gap := range []int{3, 13} {
 		t.Run((time.Duration(gap) * time.Minute).String(), func(t *testing.T) {

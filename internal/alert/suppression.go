@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"maps"
-	"path"
 	"slices"
 	"time"
 
@@ -82,12 +81,7 @@ func (e *Engine) maintenance(c *collectionState, now time.Time) time.Time {
 	var active time.Time
 	for _, w := range e.cfg.Maintenance {
 		match := func(pattern string) bool {
-			route, err := path.Match(pattern, c.Route)
-			if err == nil && route {
-				return true
-			}
-			scope, err := path.Match(pattern, c.Scope)
-			return err == nil && scope
+			return config.Match(pattern, c.Route) || c.Scope != "" && config.Match(pattern, c.Scope)
 		}
 		if len(w.Scope) > 0 && !slices.ContainsFunc(w.Scope, match) {
 			continue

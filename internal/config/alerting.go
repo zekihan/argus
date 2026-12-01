@@ -264,7 +264,7 @@ func (a *Alerting) applyDefaults() {
 }
 
 func Match(pattern, name string) bool {
-	if strings.Contains(pattern, "*") && strings.Contains(name, "/") {
+	if strings.ContainsAny(pattern, "*?") && strings.Contains(name, "/") {
 		pattern = strings.ReplaceAll(pattern, "/", "\x00")
 		name = strings.ReplaceAll(name, "/", "\x00")
 	}
