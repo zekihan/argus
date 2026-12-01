@@ -3,7 +3,8 @@
 Installs `oci://ghcr.io/zekihan/charts/argus`: one Argus pod (`Recreate`, a
 single replica), its Service, ServiceAccount, RBAC rendered from the enabled
 checks, an optional NetworkPolicy and cert-manager Certificate, the config
-ConfigMap and the `argus-state` ledger ConfigMap.
+ConfigMap, the legacy `argus-state` ledger ConfigMap and an optional SQLite
+volume.
 
 Every check is disabled by default and receives permissions only when enabled.
 `ci/default-values.yaml` shows the required values; `ci/all-checks-values.yaml`
@@ -37,7 +38,16 @@ networkPolicy:
 | `tls.certificate.create`, `issuerRef`, `dnsNames` | optional cert-manager Certificate `<fullname>-tls`; DNS names default to the Service names |
 | `ssh.existingSecret`, `secretKey`, `knownHosts` | the hosts check's private key and reviewed known_hosts; required only with `checks.hosts` |
 | `pbs.existingSecret`, `secretKey`, `ca` | the PBS API token (`user@realm!tokenid:secret`) and an optional PEM CA; required only with `checks.pbs`. `checks.pbs.fingerprint` or `pbs.ca` pins the server certificate |
-| `state.configMapName` | `argus-state`, the pgBackRest ledger |
+| `state.configMap.enabled`, `state.configMapName` | true; create the legacy pgBackRest ledger ConfigMap named `argus-state` |
+| `state.existingConfigMap` | unset; name of an externally managed ledger ConfigMap in the release namespace, usable when `state.configMap.enabled` is false and SQLite is disabled |
+| `store.enabled` | false; enable SQLite and mount its claim at `/data` |
+| `store.path`, `store.retentionDays` | `/data/argus.db`, 7 days; the file must be under `/data` in a directory that already exists |
+| `store.importLedgerFrom` | null; set to `{}` for a one-time import from `state.configMapName` in the release namespace, or set `namespace` and/or `name` to select another source |
+| `store.nodeLossTolerationSeconds` | 30; with SQLite enabled, append `NoExecute` tolerations for `node.kubernetes.io/not-ready` and `node.kubernetes.io/unreachable` after any entries under `tolerations` |
+| `store.persistence.size`, `accessModes` | `2Gi`, `[ReadWriteOncePod]`; provision `<fullname>-data` |
+| `store.persistence.storageClassName` | unset to use the cluster default; `""` selects storage without a class |
+| `store.persistence.existingClaim` | unset; name an existing writable claim in the release namespace to skip PVC creation |
+| `store.persistence.annotations`, `labels` | extra metadata for the generated PVC |
 | `config.*` | global poll interval, sample lifetime, request and collection timeouts |
 | `config.metricsAddress` | `:9090`, the internal Prometheus listener (`/metrics`); empty disables it; never routed through the ingress |
 | `checks.<name>.enabled` | false; every other key is the check's configuration section |
@@ -51,7 +61,8 @@ networkPolicy:
 | --- | --- |
 | nodes | ClusterRole get/list `nodes`, metrics.k8s.io `nodes`; Role list `nodes.longhorn.io` in `longhornNamespace` |
 | postgres, pgbackrest | ClusterRole get/list `postgresclusters` (inventory drift) |
-| pgbackrest | Role list `jobs`, `cronjobs` in each cluster namespace; get/update `configmaps/argus-state` only |
+| pgbackrest | Role list `jobs`, `cronjobs` in each cluster namespace; get/update the named ledger ConfigMap when SQLite is disabled |
+| SQLite ledger import | Role get the named source ConfigMap in its namespace |
 | cronjobs | Role list `jobs`, `cronjobs` in each inventory namespace |
 | longhorn | Role list `volumes`, `replicas`, `backuptargets`, `systembackups` in the Longhorn namespace |
 | certificates | ClusterRole get/list `certificates`, `certificaterequests`, `issuers`, `clusterissuers` |
@@ -81,6 +92,23 @@ syncPolicy:
 ```
 
 A bare `.data` rule would also freeze the config ConfigMap.
+
+## Enable SQLite and migrate the ledger
+
+1. Deploy with `store.enabled: true` and `store.importLedgerFrom: {}`. Keep
+   `state.configMap.enabled: true` during the import. Set
+   `store.persistence.storageClassName` if needed to select a CSI StorageClass
+   that supports `ReadWriteOncePod`, such as Longhorn 1.13. Use the same
+   access mode on a supplied claim to prevent overlapping writers when a pod
+   is replaced. The default pod `fsGroup: 25120` gives the non-root Argus
+   process write access on storage that supports volume ownership management.
+2. Wait for Argus to log `Store ledger imported` and compare its `entries`
+   count with the number of keys in the `entries` object in the ConfigMap's
+   `pgbackrest.json` before proceeding.
+3. In a subsequent upgrade, set `store.importLedgerFrom: null` and
+   `state.configMap.enabled: false`. Remove the Argo CD `ignoreDifferences`
+   entry for the ledger in the same change. Confirm the change has reconciled
+   before separately deleting the preserved ConfigMap.
 
 ## Compatibility
 

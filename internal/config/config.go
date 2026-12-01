@@ -294,6 +294,7 @@ type Checks struct {
 	ExternalSecrets *ExternalSecrets `json:"externalsecrets,omitempty"`
 	ArgoCD          *ArgoCD          `json:"argocd,omitempty"`
 	PBS             *PBS             `json:"pbs,omitempty"`
+	Upstreams       *Upstreams       `json:"upstreams,omitempty"`
 }
 
 type Config struct {
@@ -399,6 +400,9 @@ func (c *Config) ApplyDefaults() {
 		a.AutomatedOutOfSyncSeconds = orDefault(a.AutomatedOutOfSyncSeconds, 900)
 		a.ManualOutOfSyncSeconds = orDefault(a.ManualOutOfSyncSeconds, 7*24*3600)
 		a.ProgressingSeconds = orDefault(a.ProgressingSeconds, 900)
+	}
+	if u := k.Upstreams; u != nil {
+		u.applyDefaults(c)
 	}
 	c.applyDefaultsRest()
 }
@@ -677,6 +681,12 @@ func (c *Config) Enabled() []EnabledCheck {
 		func() (Schedule, AlertSettings) { return k.PBS.Schedule, k.PBS.AlertSettings },
 		func() error { return k.PBS.validate() },
 	)
+	add(
+		k.Upstreams != nil && k.Upstreams.Enabled,
+		checkUpstreams,
+		func() (Schedule, AlertSettings) { return k.Upstreams.Schedule, k.Upstreams.AlertSettings },
+		func() error { return k.Upstreams.validate() },
+	)
 	return out
 }
 
@@ -701,6 +711,11 @@ func (c *Config) applyDefaultsRest() {
 
 // validateChecks validates each enabled check's timing and configuration.
 func (c *Config) validateChecks() error {
+	if u := c.Checks.Upstreams; u != nil && !u.Enabled {
+		if err := u.validate(); err != nil {
+			return fmt.Errorf("checks.upstreams: %w", err)
+		}
+	}
 	for _, check := range c.Enabled() {
 		interval, timeout, maxAge := c.Timing(check.Schedule)
 		if err := timing(

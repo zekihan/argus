@@ -84,3 +84,19 @@ func TestRejectInvalidCheckAlertSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestUpstreamChecksDefaultToIndependentItemAlerts(t *testing.T) {
+	cfg, err := Parse([]byte(`{"checks":{"upstreams":{
+		"enabled":true,
+		"catalog":[{"repository":"owner/repo","host":"codeberg.org"}]
+	}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := cfg.Enabled()[0]
+	a := check.Alerts()
+	if a.Alert != "upstream" || a.AlertUnit != UnitItem ||
+		len(a.DependsOn) != 0 || check.UsesKubernetes() {
+		t.Fatal(a, check.UsesKubernetes())
+	}
+}

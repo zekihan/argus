@@ -28,6 +28,8 @@ const (
 	policyCluster      = "cluster"
 	policyCertificates = "certificates"
 	policyBackups      = "backups"
+	policyUpstream     = "upstream"
+	checkUpstreams     = "upstreams"
 )
 
 type AlertSettings struct {
@@ -389,12 +391,17 @@ var defaultCheckPolicies = map[string]string{
 	"externalsecrets":  policyCluster,
 	"argocd":           policyCluster,
 	"pbs":              policyBackups,
+	checkUpstreams:     policyUpstream,
 }
 
 func (c EnabledCheck) Alerts() AlertSettings {
 	a := c.AlertSettings
 	a.Alert = orDefaultString(a.Alert, defaultCheckPolicies[c.Name])
-	a.AlertUnit = orDefaultString(a.AlertUnit, UnitCollection)
+	defaultUnit := UnitCollection
+	if c.Name == checkUpstreams {
+		defaultUnit = UnitItem
+	}
+	a.AlertUnit = orDefaultString(a.AlertUnit, defaultUnit)
 	a.DependsOn = slices.Clone(a.DependsOn)
 	if c.UsesKubernetes() && !slices.Contains(a.DependsOn, APIServerGate) {
 		a.DependsOn = append(a.DependsOn, APIServerGate)
@@ -403,7 +410,7 @@ func (c EnabledCheck) Alerts() AlertSettings {
 }
 
 func (c EnabledCheck) UsesKubernetes() bool {
-	return c.Name != policyHosts && c.Name != "doh" && c.Name != "pbs"
+	return c.Name != policyHosts && c.Name != "doh" && c.Name != "pbs" && c.Name != checkUpstreams
 }
 
 func (c *Config) validateAlerting() error {

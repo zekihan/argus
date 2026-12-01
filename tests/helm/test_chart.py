@@ -16,6 +16,7 @@ HELM = os.environ.get("HELM", "helm")
 DEFAULTS = CHART / "ci/default-values.yaml"
 ALL_CHECKS = CHART / "ci/all-checks-values.yaml"
 FULL_CONFIG = CHART / "ci/full-config-values.yaml"
+STORE = CHART / "ci/store-values.yaml"
 CHECKS = ["doh", "pvcs", "hosts", "nodes", "postgres", "pgbackrest", "longhorn", "cronjobs", "certificates", "pki", "externalsecrets", "argocd", "pbs"]
 
 
@@ -177,6 +178,11 @@ class ChartTests(unittest.TestCase):
         config = config_of(docs)
         self.assertEqual(config["checks"], {})
         self.assertEqual(config["state"], {"namespace": "argus", "name": "argus-state"})
+        self.assertNotIn("store", config)
+        self.assertFalse(kind(docs, "PersistentVolumeClaim"))
+        pod = kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
+        self.assertNotIn("tolerations", pod)
+        self.assertNotIn("/data", [m["mountPath"] for m in pod["containers"][0]["volumeMounts"]])
         self.assertEqual(config["tls"], {"certFile": "/var/run/argus-tls/tls.crt", "keyFile": "/var/run/argus-tls/tls.key"})
         check_config(config)
 
@@ -199,6 +205,7 @@ class ChartTests(unittest.TestCase):
         check_config(config)
         for key, value in values["config"].items():
             self.assertEqual(config[key], value)
+        self.assertEqual(config["store"], {k: v for k, v in values["store"].items() if k != "enabled"})
         for name, section in values["checks"].items():
             expected = {k: v for k, v in section.items() if k != "enabled"}
             if name == "hosts":
@@ -299,6 +306,106 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(state["metadata"]["annotations"]["helm.sh/resource-policy"], "keep")
         self.assertEqual(state["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=false,Delete=false")
 
+    def test_store_uses_a_writable_single_pod_claim_after_cutover(self):
+        docs = render(values=STORE)
+        config = config_of(docs)
+        self.assertIn("pgbackrest", config["checks"])
+        self.assertEqual(config["store"], {"path": "/data/argus.db", "retentionDays": 7})
+        self.assertNotIn("state", config)
+        check_config(config)
+        self.assertEqual([cm["metadata"]["name"] for cm in kind(docs, "ConfigMap")], ["argus-config"])
+        self.assertFalse(any(p[3] == "configmaps" for p in permissions(docs)))
+        self.assertFalse(any(b["metadata"]["name"] == "argus-state" for b in kind(docs, "RoleBinding")))
+        claim, = kind(docs, "PersistentVolumeClaim")
+        self.assertEqual(claim["metadata"]["name"], "argus-data")
+        self.assertEqual(claim["spec"], {"accessModes": ["ReadWriteOncePod"], "resources": {"requests": {"storage": "2Gi"}}})
+        deployment = kind(docs, "Deployment")[0]["spec"]
+        self.assertEqual(deployment["replicas"], 1)
+        self.assertEqual(deployment["strategy"], {"type": "Recreate"})
+        pod = deployment["template"]["spec"]
+        self.assertEqual(pod["securityContext"]["fsGroup"], pod["securityContext"]["runAsGroup"])
+        self.assertIn({"name": "data", "persistentVolumeClaim": {"claimName": "argus-data"}}, pod["volumes"])
+        self.assertIn({"name": "data", "mountPath": "/data"}, pod["containers"][0]["volumeMounts"])
+        self.assertEqual(pod["tolerations"], [
+            {"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 30},
+            {"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 30},
+        ])
+
+    def test_store_persistence_and_toleration_overrides(self):
+        extra = {"key": "dedicated", "operator": "Equal", "value": "monitoring", "effect": "NoSchedule"}
+        values = {
+            "store": {
+                "enabled": True, "path": "/data/custom.db", "retentionDays": 14, "nodeLossTolerationSeconds": 45,
+                "persistence": {
+                    "size": "4Gi", "storageClassName": "longhorn", "accessModes": ["ReadWriteOnce"],
+                    "annotations": {"example.com/annotation": "set"}, "labels": {"example.com/label": "set"},
+                },
+            },
+            "tolerations": [extra],
+        }
+        docs = render_values(values)
+        config = config_of(docs)
+        self.assertEqual(config["store"], {"path": "/data/custom.db", "retentionDays": 14})
+        check_config(config)
+        claim, = kind(docs, "PersistentVolumeClaim")
+        self.assertEqual(claim["spec"], {
+            "accessModes": ["ReadWriteOnce"], "storageClassName": "longhorn", "resources": {"requests": {"storage": "4Gi"}},
+        })
+        self.assertEqual(claim["metadata"]["annotations"], {"example.com/annotation": "set"})
+        self.assertEqual(claim["metadata"]["labels"]["example.com/label"], "set")
+        pod = kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
+        self.assertEqual(pod["tolerations"][0], extra)
+        self.assertEqual([t["tolerationSeconds"] for t in pod["tolerations"][1:]], [45, 45])
+        values["store"]["persistence"]["storageClassName"] = ""
+        self.assertEqual(kind(render_values(values), "PersistentVolumeClaim")[0]["spec"]["storageClassName"], "")
+        values["store"]["persistence"]["existingClaim"] = "existing-data"
+        docs = render_values(values)
+        self.assertFalse(kind(docs, "PersistentVolumeClaim"))
+        pod = kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
+        self.assertIn({"name": "data", "persistentVolumeClaim": {"claimName": "existing-data"}}, pod["volumes"])
+        values["store"]["enabled"] = False
+        pod = kind(render_values(values), "Deployment")[0]["spec"]["template"]["spec"]
+        self.assertEqual(pod["tolerations"], [extra])
+
+    def test_store_import_uses_read_only_rbac_for_the_configured_source(self):
+        for overrides, source, managed in (
+            (("--set", "state.configMapName=legacy", "--set-json", "store.importLedgerFrom={}"),
+             {"namespace": "monitoring", "name": "legacy"}, "legacy"),
+            (("--set", "state.configMap.enabled=false", "--set", "store.importLedgerFrom.namespace=archive",
+              "--set", "store.importLedgerFrom.name=old.ledger"),
+             {"namespace": "archive", "name": "old.ledger"}, None),
+        ):
+            with self.subTest(source=source):
+                docs = render("--set", "store.enabled=true", *overrides, namespace="monitoring")
+                config = config_of(docs)
+                self.assertEqual(config["store"]["importLedgerFrom"], source)
+                check_config(config)
+                self.assertEqual([cm["metadata"]["name"] for cm in kind(docs, "ConfigMap") if "pgbackrest.json" in cm["data"]],
+                                 [managed] if managed else [])
+                role, = kind(docs, "Role")
+                self.assertEqual(role["metadata"]["namespace"], source["namespace"])
+                self.assertEqual(role["rules"], [{"apiGroups": [""], "resources": ["configmaps"],
+                                                  "resourceNames": [source["name"]], "verbs": ["get"]}])
+                binding, = kind(docs, "RoleBinding")
+                self.assertEqual(binding["metadata"]["namespace"], source["namespace"])
+                self.assertEqual(binding["roleRef"]["name"], role["metadata"]["name"])
+                self.assertEqual(binding["subjects"], [{"kind": "ServiceAccount", "name": "argus", "namespace": "monitoring"}])
+
+    def test_pgbackrest_requires_a_ledger_and_can_use_an_existing_configmap(self):
+        disabled = ("--set", "state.configMap.enabled=false")
+        for rbac in ("true", "false"):
+            result = run("-f", str(ALL_CHECKS), *disabled, "--set", f"rbac.create={rbac}")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("checks.pgbackrest requires", result.stderr)
+        docs = render(*disabled, "--set", "state.existingConfigMap=external-ledger", values=ALL_CHECKS)
+        config = config_of(docs)
+        self.assertEqual(config["state"], {"namespace": "argus", "name": "external-ledger"})
+        check_config(config)
+        self.assertEqual([cm["metadata"]["name"] for cm in kind(docs, "ConfigMap")], ["argus-config"])
+        ledger_rules = [rule for _, _, rule in rules(docs) if "configmaps" in rule["resources"]]
+        self.assertEqual(ledger_rules, [{"apiGroups": [""], "resources": ["configmaps"],
+                                         "resourceNames": ["external-ledger"], "verbs": ["get", "update"]}])
+
     def test_token_projected_only_into_the_argus_container(self):
         docs = render(values=ALL_CHECKS)
         pod = kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
@@ -370,7 +477,9 @@ class ChartTests(unittest.TestCase):
             self.assertIn(message, result.stderr, args)
         for override in ("checks.unknown.enabled=true", "config.unknown=1", "checks.pki.rootSHA256=abc", "image.digest=latest",
                          "checks.cronjobs.itemz[0].name=x", "checks.hosts.hosts[0].adress=x", "checks.argocd.windowSeconds=1",
-                         "checks.pgbackrest.clusters[0].namespace=db", "service.port=0"):
+                         "checks.pgbackrest.clusters[0].namespace=db", "service.port=0",
+                         "state.configMap.unknown=true", "store.unknown=true", "store.importLedgerFrom.key=pgbackrest.json",
+                         "store.persistence.accessModes[0]=RWOP", "store.path=/data/../db", "store.retentionDays=367"):
             self.assertNotEqual(run("-f", str(DEFAULTS), "--set", override).returncode, 0, override)
 
     def test_cluster_rbac_names_are_collision_resistant(self):

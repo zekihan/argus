@@ -85,6 +85,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	data = data[bytes.IndexByte(data, '{'):]
 	var values struct {
 		Config map[string]any            `json:"config"`
+		Store  map[string]any            `json:"store"`
 		Checks map[string]map[string]any `json:"checks"`
 	}
 	if err := json.Unmarshal(data, &values); err != nil {
@@ -98,6 +99,11 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 		"keyFile":  "/var/run/argus-tls/tls.key",
 	}
 	rendered["state"] = map[string]any{"namespace": "argus", "name": "argus-state"}
+	if values.Store["enabled"] != true {
+		t.Fatal("store is not enabled in the full-config values")
+	}
+	delete(values.Store, "enabled")
+	rendered["store"] = values.Store
 	checks := map[string]any{}
 	for name, section := range values.Checks {
 		if section["enabled"] != true {
@@ -125,9 +131,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	presentPaths(reflect.TypeFor[Config](), rendered, "", present)
 	var missing []string
 	for path := range all {
-		// Store configuration is exercised separately until the PVC and
-		// corresponding chart values ship.
-		if !present[path] && !awaitingChartValues(path) {
+		if !present[path] && !pendingChartField(path, checks) {
 			missing = append(missing, path)
 		}
 	}
@@ -140,11 +144,10 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	}
 }
 
-// Engine-only fields are exercised by Go configuration tests until the
-// corresponding chart values ship.
-func awaitingChartValues(path string) bool {
-	if path == ".store" || strings.HasPrefix(path, ".store.") ||
-		path == ".alerting" || strings.HasPrefix(path, ".alerting.") {
+// Alerting and upstreams have separate config tests pending chart support.
+func pendingChartField(path string, checks map[string]any) bool {
+	if path == ".alerting" || strings.HasPrefix(path, ".alerting.") ||
+		pendingUpstreamsChartField(path, checks) {
 		return true
 	}
 	parts := strings.Split(path, ".")
@@ -153,6 +156,13 @@ func awaitingChartValues(path string) bool {
 
 func alertCheckField(name string) bool {
 	return name == "alert" || name == "alertUnit" || name == "dependsOn" || name == "gate"
+}
+
+// Upstreams has separate config tests pending chart support.
+func pendingUpstreamsChartField(path string, checks map[string]any) bool {
+	_, rendered := checks["upstreams"]
+	return !rendered &&
+		(path == ".checks.upstreams" || strings.HasPrefix(path, ".checks.upstreams."))
 }
 
 // chartManaged are configuration fields the chart sets itself; they are not
@@ -294,20 +304,27 @@ func TestChartSchemaClosesEveryCheckSection(t *testing.T) {
 		t.Fatal("checks properties is not an object")
 	}
 	typ := reflect.TypeFor[Checks]()
+	wantCount := typ.NumField()
 	for f := range typ.Fields() {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		section, ok := sections[name].(map[string]any)
+		raw, present := sections[name]
+		if name == "upstreams" && !present {
+			// Chart rendering ships separately from the optional runtime check.
+			wantCount--
+			continue
+		}
+		section, ok := raw.(map[string]any)
 		if !ok {
 			t.Errorf("check %s missing from the chart schema", name)
 			continue
 		}
 		matchSchema(t, f.Type, section, ".checks."+name, map[string]bool{"enabled": true})
 	}
-	if len(sections) != typ.NumField() {
+	if len(sections) != wantCount {
 		t.Errorf(
 			"chart schema has %d check sections, configuration has %d",
 			len(sections),
-			typ.NumField(),
+			wantCount,
 		)
 	}
 }

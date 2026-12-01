@@ -49,6 +49,25 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 {{- if .Values.tls.enabled }}HTTPS{{ else }}HTTP{{ end -}}
 {{- end -}}
 
+{{- define "argus.ledgerConfigMap" -}}
+{{- if .Values.state.configMap.enabled -}}
+{{- .Values.state.configMapName -}}
+{{- else -}}
+{{- .Values.state.existingConfigMap -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "argus.storeImport" -}}
+{{- if and .Values.store.enabled (kindIs "map" .Values.store.importLedgerFrom) -}}
+{{- $source := .Values.store.importLedgerFrom -}}
+{{- dict "namespace" (default .Release.Namespace $source.namespace) "name" (default .Values.state.configMapName $source.name) | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "argus.storeClaim" -}}
+{{- default (printf "%s-data" (include "argus.fullname" .)) .Values.store.persistence.existingClaim -}}
+{{- end -}}
+
 {{/*
 argus.config renders the strict JSON configuration: the global timing, the
 chart-managed paths, and one section per enabled check without "enabled".
@@ -57,7 +76,22 @@ chart-managed paths, and one section per enabled check without "enabled".
 {{- $config := deepCopy .Values.config -}}
 {{- $_ := set $config "listenAddress" ":8443" -}}
 {{- $_ := set $config "tokenFile" "/var/run/argus-auth/token" -}}
-{{- $_ := set $config "state" (dict "namespace" .Release.Namespace "name" .Values.state.configMapName) -}}
+{{- if and .Values.state.configMap.enabled .Values.state.existingConfigMap -}}
+{{- fail "state.existingConfigMap requires state.configMap.enabled=false" -}}
+{{- end -}}
+{{- $ledgerConfigMap := include "argus.ledgerConfigMap" . -}}
+{{- if $ledgerConfigMap -}}
+{{- $_ := set $config "state" (dict "namespace" .Release.Namespace "name" $ledgerConfigMap) -}}
+{{- else if and .Values.checks.pgbackrest.enabled (not .Values.store.enabled) -}}
+{{- fail "checks.pgbackrest requires state.configMap.enabled, state.existingConfigMap, or store.enabled" -}}
+{{- end -}}
+{{- if .Values.store.enabled -}}
+{{- $store := pick .Values.store "path" "retentionDays" -}}
+{{- with include "argus.storeImport" . -}}
+{{- $_ := set $store "importLedgerFrom" (fromJson .) -}}
+{{- end -}}
+{{- $_ := set $config "store" $store -}}
+{{- end -}}
 {{- if .Values.tls.enabled -}}
 {{- $_ := set $config "tls" (dict "certFile" "/var/run/argus-tls/tls.crt" "keyFile" "/var/run/argus-tls/tls.key") -}}
 {{- end -}}

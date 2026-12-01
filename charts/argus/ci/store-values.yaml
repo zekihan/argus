@@ -1,0 +1,14 @@
+accessControl:
+  existingSecret: chart-validation-only
+tls:
+  existingSecret: chart-validation-only
+checks:
+  pgbackrest:
+    enabled: true
+    clusters:
+      - {namespace: database, name: database, repos: {repo1: {}}}
+state:
+  configMap:
+    enabled: false
+store:
+  enabled: true
