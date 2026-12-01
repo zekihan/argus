@@ -13,6 +13,7 @@ import (
 
 const (
 	storeTimeout    = 5 * time.Second
+	retireRetry     = 10 * time.Second
 	collectionOwner = "runner"
 )
 
@@ -127,6 +128,8 @@ func failures(
 	return out
 }
 
+// retireCollections retries until the store accepts the inventory, so a
+// startup write failure doesn't leave the store reporting unpersisted.
 func (r *Runner) retireCollections(ctx context.Context) {
 	if r.store == nil {
 		return
@@ -137,13 +140,26 @@ func (r *Runner) retireCollections(ctx context.Context) {
 			routes = append(routes, collection.Route)
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
-	if err := r.store.RetireCollections(ctx, collectionOwner, routes); err != nil {
+	delay := retireRetry
+	for {
+		writeCtx, cancel := context.WithTimeout(ctx, storeTimeout)
+		err := r.store.RetireCollections(writeCtx, collectionOwner, routes)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
 		r.logger.ErrorContext(
 			ctx,
 			"Store inventory update failed",
 			slog.String("code", store.Unpersisted),
 		)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, 5*time.Minute)
 	}
 }

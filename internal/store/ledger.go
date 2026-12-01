@@ -35,6 +35,13 @@ func (s *Store) loadImportStatus(ctx context.Context, required bool) error {
 	return nil
 }
 
+// LedgerImported reports whether no import is pending: either none is
+// configured or one has committed.
+func (s *Store) LedgerImported() bool {
+	status := s.Health().LedgerImport
+	return status == result.NA || result.Healthy(status)
+}
+
 // ImportLedger reads the source only before the first committed import.
 func (s *Store) ImportLedger(ctx context.Context, source state.Backend) (int, bool, error) {
 	s.imports.Lock()

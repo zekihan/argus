@@ -121,8 +121,8 @@ func (r *Runner) ProbeEvery(prober Prober, interval, timeout time.Duration) {
 
 // Run polls every check on its own interval until ctx is canceled.
 func (r *Runner) Run(ctx context.Context) {
-	r.retireCollections(ctx)
 	var wg sync.WaitGroup
+	wg.Go(func() { r.retireCollections(ctx) })
 	if r.prober != nil {
 		wg.Go(func() {
 			for {

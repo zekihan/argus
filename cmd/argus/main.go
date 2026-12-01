@@ -303,7 +303,7 @@ func serveConfigured(
 	err = server.Serve(
 		ctx,
 		listener,
-		poll(r, cfg.Store, db, reg),
+		poll(r, cfg.Store, db, client, logger, reg),
 		r,
 		cfg.TokenFile,
 		certificates,

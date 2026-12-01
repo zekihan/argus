@@ -29,15 +29,39 @@ func (s *Store) Maintain(ctx context.Context, retentionDays int, reg *metrics.Re
 	}
 }
 
+// pruneBatch bounds each retention transaction, so a large prune never holds
+// the writer long enough to starve sample writes.
+const pruneBatch = 5000
+
+// Prune deletes samples and rollups older than cutoff. Each item keeps its
+// latest sample, so an item unchanged for longer than the retention still has
+// its last transition.
 func (s *Store) Prune(ctx context.Context, cutoff time.Time) error {
-	return s.write(ctx, "retention", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(
-			ctx,
-			`DELETE FROM samples WHERE ended_at < ?`,
-			cutoff.UnixNano(),
-		); err != nil {
+	for {
+		var deleted int64
+		err := s.write(ctx, "retention", func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `DELETE FROM samples WHERE id IN (
+				SELECT id FROM samples AS old WHERE old.ended_at < ? AND EXISTS (
+					SELECT 1 FROM samples AS newer
+					WHERE newer.collection = old.collection AND newer.item = old.item
+						AND newer.ended_at >= old.ended_at AND newer.id > old.id)
+				LIMIT ?)`,
+				cutoff.UnixNano(), pruneBatch,
+			)
+			if err != nil {
+				return err
+			}
+			deleted, err = res.RowsAffected()
+			return err
+		})
+		if err != nil {
 			return err
 		}
+		if deleted < pruneBatch {
+			break
+		}
+	}
+	return s.write(ctx, "retention", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(
 			ctx,
 			`DELETE FROM rollups WHERE hour < ?`,

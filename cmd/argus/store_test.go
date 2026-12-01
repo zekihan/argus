@@ -163,3 +163,51 @@ func onceFixture(t *testing.T, now time.Time) (kube.Cluster, []byte) {
 	cluster.Status.PGBackRest.ScheduledBackups = nil
 	return cluster, data
 }
+
+func TestStoreImportRetriesAfterTransientFailure(t *testing.T) {
+	ledger, err := os.ReadFile("../../internal/state/testdata/backrestwatch-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// The client makes three attempts per read; fail the whole startup import.
+		if requests.Add(1) <= 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]string{"resourceVersion": "1"},
+			"data":     map[string]string{state.Key: string(ledger)},
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	cfg := config.Store{
+		Path:             filepath.Join(t.TempDir(), "argus.db"),
+		ImportLedgerFrom: &config.NamespacedName{Namespace: "argus", Name: "argus-state"},
+	}
+	client, err := kube.New(srv.URL, "", "", "test", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	db, err := openStore(t.Context(), cfg, client, logger, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := closeStore(t.Context(), db); err != nil {
+			t.Error(err)
+		}
+	}()
+	if db.LedgerImported() {
+		t.Fatal("the failed startup import was reported as committed")
+	}
+	retryImport(t.Context(), db, ledgerSource(client, cfg.ImportLedgerFrom), logger,
+		time.Millisecond)
+	if !db.LedgerImported() || requests.Load() != 4 {
+		t.Fatal(db.Health(), requests.Load())
+	}
+}

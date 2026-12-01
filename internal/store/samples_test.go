@@ -252,3 +252,46 @@ func TestRetireCollectionsPreservesOtherOwnersAndHistory(t *testing.T) {
 		t.Fatal(history, err)
 	}
 }
+
+func TestPruneKeepsEachItemsLatestSample(t *testing.T) {
+	db := openTestStore(t, filepath.Join(t.TempDir(), "argus.db"), false)
+	defer closeTestStore(t, db)
+	now := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	stable := ItemKey{Collection: "nodes", Item: "stable"}
+	changing := ItemKey{Collection: "nodes", Item: "changing"}
+	batch := Batch{Producer: "nodes"}
+	for _, s := range []struct {
+		key     ItemKey
+		age     time.Duration
+		healthy bool
+	}{
+		{stable, 10 * 24 * time.Hour, true},
+		{changing, 9 * 24 * time.Hour, true},
+		{changing, 8 * 24 * time.Hour, false},
+		{changing, time.Hour, true},
+	} {
+		sample := Sample{
+			Collection: s.key.Collection, Item: s.key.Item, Healthy: s.healthy,
+			StartedAt: now.Add(-s.age - time.Second), EndedAt: now.Add(-s.age),
+			ValidFor: 3 * time.Minute,
+		}
+		if !s.healthy {
+			sample.Failures = map[string]string{"ready": "not_ready"}
+		}
+		batch.Samples = append(batch.Samples, sample)
+	}
+	if err := db.Record(t.Context(), batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Prune(t.Context(), now.AddDate(0, 0, -7)); err != nil {
+		t.Fatal(err)
+	}
+	if history, err := db.History(t.Context(), stable, nil, MaxPageRows); err != nil ||
+		len(history) != 1 {
+		t.Fatal("the stable item lost its only transition", history, err)
+	}
+	if history, err := db.History(t.Context(), changing, nil, MaxPageRows); err != nil ||
+		len(history) != 1 || !history[0].EndedAt.Equal(now.Add(-time.Hour)) {
+		t.Fatal("old transitions of a changing item were kept", history, err)
+	}
+}
