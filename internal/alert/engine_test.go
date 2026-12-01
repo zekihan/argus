@@ -737,7 +737,7 @@ func TestShadowRecordsKindForEachIncident(t *testing.T) {
 	}
 }
 
-func TestMutedCollectionDoesNotBlockBehindItsGate(t *testing.T) {
+func TestMutedGateStillSuppressesDependents(t *testing.T) {
 	s := gatedScenario(t)
 	s.cfg.Mute = []config.Mute{{
 		Item: testGate, Until: monday.Add(time.Hour), Reason: "test",
@@ -748,8 +748,10 @@ func TestMutedCollectionDoesNotBlockBehindItsGate(t *testing.T) {
 		s.send(sample(testGate, "ns/thing", s.now, s.now, testDim))
 		s.sample(testCheck, testDim)
 	}
-	if m := s.expect(kindFiring); m.i.Collection != testCheck {
-		t.Fatal(m.i)
+	s.empty()
+	incident := s.e.collections[testCheck].subject("").current
+	if incident.Suppression.Gate != testGate {
+		t.Fatal(incident)
 	}
 }
 
