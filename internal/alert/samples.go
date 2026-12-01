@@ -112,23 +112,36 @@ func (e *Engine) updateGates(batches map[string]*batchObservation) {
 }
 
 func (e *Engine) gateHealthy(c *collectionState, b *batchObservation) bool {
-	failing := func(sample store.Sample) bool {
-		for dim := range sample.Failures {
-			if severity(c.Policy.ForDimension(dim).Notify) != none {
-				return true
-			}
-		}
-		return false
+	summaryMuted := e.muted(c, "", b.end)
+	if summaryMuted && c.Unit == config.UnitCollection {
+		return true
 	}
-	if b.summary != nil && !e.muted(c, "", b.end) && failing(*b.summary) {
-		return false
+	var summaryOwnsCollection bool
+	if b.summary != nil {
+		if !summaryMuted && hasAlertingFailure(c.Policy, *b.summary, false) {
+			return false
+		}
+		_, summaryOwnsCollection = b.summary.Failures[collectionDimension]
 	}
 	for _, sample := range b.items {
-		if !e.muted(c, sample.Item, b.end) && failing(sample) {
+		if !e.muted(c, sample.Item, b.end) &&
+			hasAlertingFailure(c.Policy, sample, summaryOwnsCollection) {
 			return false
 		}
 	}
 	return true
+}
+
+func hasAlertingFailure(policy config.Policy, sample store.Sample, ignoreCollection bool) bool {
+	for dimension := range sample.Failures {
+		if ignoreCollection && dimension == collectionDimension {
+			continue
+		}
+		if severity(policy.ForDimension(dimension).Notify) != none {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) observeCollection(ctx context.Context, c *collectionState, b *batchObservation) {

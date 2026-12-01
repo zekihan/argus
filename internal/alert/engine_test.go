@@ -527,7 +527,7 @@ func TestClosedShadowIncidentResolvesAfterRestart(t *testing.T) {
 	s.at(1)
 	s.sample(testCheck)
 	s.tick()
-	s.at(2)
+	s.now = s.now.Add(5 * time.Second)
 	s.start()
 	s.tick()
 	s.now = s.now.Add(30 * time.Second)
@@ -535,6 +535,9 @@ func TestClosedShadowIncidentResolvesAfterRestart(t *testing.T) {
 	rows, err := s.db.Notifications(t.Context(), 0, 10)
 	if err != nil || len(rows) != 2 || rows[1].Kind != kindResolved {
 		t.Fatal(rows, err)
+	}
+	if active, err := s.db.ActiveIncidents(t.Context()); err != nil || len(active) != 0 {
+		t.Fatal(active, err)
 	}
 }
 
@@ -730,6 +733,35 @@ func TestShadowRecordsKindForEachIncident(t *testing.T) {
 	rows, err := s.db.Notifications(t.Context(), 0, 10)
 	if err != nil || len(rows) != 3 || rows[1].Kind != kindFiring ||
 		rows[2].Kind != kindResolved || !slices.Equal(rows[0].IncidentIDs, rows[2].IncidentIDs) {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestMutedCollectionDoesNotBlockBehindItsGate(t *testing.T) {
+	s := gatedScenario(t)
+	s.cfg.Mute = []config.Mute{{
+		Item: testGate, Until: monday.Add(time.Hour), Reason: "test",
+	}}
+	s.start()
+	for minute := range 4 {
+		s.at(minute)
+		s.send(sample(testGate, "ns/thing", s.now, s.now, testDim))
+		s.sample(testCheck, testDim)
+	}
+	if m := s.expect(kindFiring); m.i.Collection != testCheck {
+		t.Fatal(m.i)
+	}
+}
+
+func TestFlushPersistsLastSampleAfterContextCancellation(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.persist()
+	s.sample(testCheck, testDim)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.e.Flush(ctx)
+	rows, err := s.db.ActiveIncidents(t.Context())
+	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 }
