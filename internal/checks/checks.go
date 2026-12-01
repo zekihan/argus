@@ -68,9 +68,7 @@ func Build(cfg config.Config, deps Deps) ([]Built, error) {
 // Kubernetes reports whether any enabled check talks to the Kubernetes API.
 func Kubernetes(cfg config.Config) bool {
 	for _, enabled := range cfg.Enabled() {
-		switch enabled.Name {
-		case "hosts", "doh", "pbs":
-		default:
+		if enabled.UsesKubernetes() {
 			return true
 		}
 	}

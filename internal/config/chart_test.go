@@ -127,7 +127,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	for path := range all {
 		// Store configuration is exercised separately until the PVC and
 		// corresponding chart values ship.
-		if !present[path] && path != ".store" && !strings.HasPrefix(path, ".store.") {
+		if !present[path] && !awaitingChartValues(path) {
 			missing = append(missing, path)
 		}
 	}
@@ -138,6 +138,21 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 			strings.Join(missing, ", "),
 		)
 	}
+}
+
+// Engine-only fields are exercised by Go configuration tests until the
+// corresponding chart values ship.
+func awaitingChartValues(path string) bool {
+	if path == ".store" || strings.HasPrefix(path, ".store.") ||
+		path == ".alerting" || strings.HasPrefix(path, ".alerting.") {
+		return true
+	}
+	parts := strings.Split(path, ".")
+	return len(parts) == 4 && parts[1] == "checks" && alertCheckField(parts[3])
+}
+
+func alertCheckField(name string) bool {
+	return name == "alert" || name == "alertUnit" || name == "dependsOn" || name == "gate"
 }
 
 // chartManaged are configuration fields the chart sets itself; they are not
@@ -243,6 +258,9 @@ func matchPropertySchemas(
 	t.Helper()
 	for name, field := range want {
 		child, ok := properties[name].(map[string]any)
+		if !ok && strings.HasPrefix(path, ".checks.") && alertCheckField(name) {
+			continue
+		}
 		if !ok {
 			t.Errorf("%s.%s: configuration field missing from the chart schema", path, name)
 			continue
