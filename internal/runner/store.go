@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/store"
 )
@@ -60,14 +61,17 @@ func (r *Runner) record(
 	if r.sampleSink != nil {
 		r.sampleSink(ctx, batch)
 	}
-	if r.store == nil {
-		return
+	if r.store != nil {
+		r.persistSamples(ctx, batch)
 	}
+}
+
+func (r *Runner) persistSamples(ctx context.Context, batch store.Batch) {
 	writeCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	if err := r.store.Record(writeCtx, batch); err != nil && ctx.Err() == nil {
 		r.logger.ErrorContext(ctx, "Store write failed",
-			slog.String("check", e.check.Name()),
+			slog.String("check", batch.Producer),
 			slog.String("code", store.Unpersisted),
 		)
 	}
@@ -167,6 +171,9 @@ func (r *Runner) retireCollections(ctx context.Context) {
 		return
 	}
 	var routes []string
+	if r.prober != nil {
+		routes = append(routes, config.APIServerGate)
+	}
 	for _, e := range r.entries {
 		for _, collection := range e.described {
 			routes = append(routes, collection.Route)

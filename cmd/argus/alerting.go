@@ -92,6 +92,9 @@ func alertCollections(
 				MaxAge:    entry.Timing.MaxAge,
 				Policy:    policies[settings.Alert],
 			}
+			if c.Singleton {
+				spec.Items = []string{""}
+			}
 			for _, item := range c.Items {
 				spec.Items = append(spec.Items, item.Target)
 			}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/runner"
 	"github.com/zekihan/argus/internal/state"
 	"github.com/zekihan/argus/internal/store"
@@ -26,7 +27,7 @@ func TestLedgerSnapshotUsesBearerAndReturnsOnlyCommittedDocuments(t *testing.T) 
 	}()
 	r := runner.New(slog.New(slog.DiscardHandler), "test", nil, time.Minute)
 	token := writeToken(t, testToken)
-	handler := Handler(r, token, nil)
+	handler := Handler(r, testTokens(config.OperatorConsumer, token), nil, nil)
 	if got := requestLedger(t, handler, testToken).Code; got != http.StatusNotFound {
 		t.Fatal(got)
 	}

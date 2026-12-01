@@ -298,18 +298,21 @@ type Checks struct {
 }
 
 type Config struct {
-	ListenAddress            string    `json:"listenAddress"`
-	MetricsAddress           string    `json:"metricsAddress,omitempty"`
-	TokenFile                string    `json:"tokenFile"`
-	TLS                      *TLS      `json:"tls,omitempty"`
-	State                    State     `json:"state"`
-	Alerting                 *Alerting `json:"alerting,omitempty"`
-	Store                    *Store    `json:"store,omitempty"`
-	PollIntervalSeconds      int       `json:"pollIntervalSeconds"`
-	MaxSampleAgeSeconds      int       `json:"maxSampleAgeSeconds"`
-	RequestTimeoutSeconds    int       `json:"requestTimeoutSeconds"`
-	CollectionTimeoutSeconds int       `json:"collectionTimeoutSeconds"`
-	Checks                   Checks    `json:"checks"`
+	ListenAddress            string         `json:"listenAddress"`
+	MetricsAddress           string         `json:"metricsAddress,omitempty"`
+	UIAddress                string         `json:"uiAddress,omitempty"`
+	PublicAddress            string         `json:"publicAddress,omitempty"`
+	AccessControl            *AccessControl `json:"accessControl,omitempty"`
+	TokenFile                string         `json:"tokenFile"`
+	TLS                      *TLS           `json:"tls,omitempty"`
+	State                    State          `json:"state"`
+	Alerting                 *Alerting      `json:"alerting,omitempty"`
+	Store                    *Store         `json:"store,omitempty"`
+	PollIntervalSeconds      int            `json:"pollIntervalSeconds"`
+	MaxSampleAgeSeconds      int            `json:"maxSampleAgeSeconds"`
+	RequestTimeoutSeconds    int            `json:"requestTimeoutSeconds"`
+	CollectionTimeoutSeconds int            `json:"collectionTimeoutSeconds"`
+	Checks                   Checks         `json:"checks"`
 }
 
 func Default() Config {
@@ -467,19 +470,11 @@ var HostDimensions = []string{
 }
 
 func (c *Config) Validate() error {
-	if !filepath.IsAbs(c.TokenFile) || filepath.Base(c.TokenFile) == "." {
-		return errors.New("tokenFile must be an absolute file path")
-	}
-	if err := port("listenAddress", c.ListenAddress); err != nil {
+	if err := c.validateListeners(); err != nil {
 		return err
 	}
-	if c.MetricsAddress != "" {
-		if err := port("metricsAddress", c.MetricsAddress); err != nil {
-			return err
-		}
-	}
-	if c.TLS != nil && (!absFile(c.TLS.CertFile) || !absFile(c.TLS.KeyFile)) {
-		return errors.New("tls.certFile and tls.keyFile must be absolute file paths")
+	if err := c.validateTokens(); err != nil {
+		return err
 	}
 	if !Name(c.State.Namespace) || !Object(c.State.Name) {
 		return errors.New("state must name a ConfigMap namespace and name")
@@ -492,6 +487,9 @@ func (c *Config) Validate() error {
 		c.RequestTimeoutSeconds,
 	); err != nil {
 		return err
+	}
+	if c.PublicAddress != "" && c.Store == nil {
+		return errors.New("publicAddress requires store for watchdog health")
 	}
 	if c.Store != nil {
 		if err := c.Store.validate(); err != nil {
@@ -510,20 +508,6 @@ func (s Store) validate() error {
 	}
 	if from := s.ImportLedgerFrom; from != nil && (!Name(from.Namespace) || !Object(from.Name)) {
 		return errors.New("store.importLedgerFrom must name a ConfigMap namespace and name")
-	}
-	return nil
-}
-
-// port validates a host:port address with a port between 1 and 65535.
-func port(name, addr string) error {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("%s must be host:port with a valid port", name)
-	}
-	portNumber, err := strconv.Atoi(port)
-	if err != nil || strings.Trim(port, "0123456789") != "" || portNumber < 1 ||
-		portNumber > 65535 {
-		return fmt.Errorf("%s port must be between 1 and 65535", name)
 	}
 	return nil
 }

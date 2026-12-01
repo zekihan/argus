@@ -639,7 +639,7 @@ func metricsReady(ctx context.Context) bool {
 	return strings.Contains(string(data), `argus_collection_healthy{collection="nodes"}`) &&
 		strings.Contains(
 			string(data),
-			`http_requests_total{method="GET",route="/healthz",status="200"}`,
+			`http_requests_total{consumer="unauthenticated",method="GET",route="/healthz",status="200"}`,
 		)
 }
 

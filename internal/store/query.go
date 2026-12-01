@@ -32,8 +32,8 @@ type Rollup struct {
 }
 
 type ItemKey struct {
-	Collection string
-	Item       string
+	Collection string `json:"collection"`
+	Item       string `json:"item"`
 }
 
 type CurrentItem struct {
@@ -57,9 +57,20 @@ func pageRows(limit int) int {
 func (s *Store) History(
 	ctx context.Context, key ItemKey, before *SampleCursor, limit int,
 ) ([]SampleRow, error) {
+	return s.HistorySince(ctx, key, time.Time{}, before, limit)
+}
+
+// HistorySince excludes retained transition samples older than the display window.
+func (s *Store) HistorySince(
+	ctx context.Context, key ItemKey, since time.Time, before *SampleCursor, limit int,
+) ([]SampleRow, error) {
 	query := `SELECT id, started_at, ended_at, healthy, failures, latency_ns FROM samples
 		WHERE collection = ? AND item = ?`
 	args := []any{key.Collection, key.Item}
+	if !since.IsZero() {
+		query += ` AND ended_at >= ?`
+		args = append(args, since.UnixNano())
+	}
 	if before != nil {
 		query += ` AND (ended_at, id) < (?, ?)`
 		args = append(args, before.EndedAt.UnixNano(), before.ID)

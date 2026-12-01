@@ -144,8 +144,12 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	}
 }
 
-// Alerting and upstreams have separate config tests pending chart support.
+// Runtime-only fields have separate config tests pending chart support.
 func pendingChartField(path string, checks map[string]any) bool {
+	if path == ".uiAddress" || path == ".publicAddress" ||
+		path == ".accessControl" || strings.HasPrefix(path, ".accessControl.") {
+		return true
+	}
 	if path == ".alerting" || strings.HasPrefix(path, ".alerting.") ||
 		pendingUpstreamsChartField(path, checks) {
 		return true

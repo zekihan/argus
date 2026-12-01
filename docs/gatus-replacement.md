@@ -842,6 +842,11 @@ its own Service, so a misconfigured route can only ever reach what its Service e
 | `ui` (:8080, Service `argus-ui`) | `/`, `/items/<collection>/<item>`, and `/healthz` with its alias `/health` (process liveness), without a bearer token | `status.noqer.com`, the shared-client mTLS route; NetworkPolicy admits Gatehouse, and SDash for `/healthz` |
 | `public` (:8081, Service `argus-public`) | `/watchdog` only; every other path is 404 | `argus.noqer.com`, public through Cloudflare |
 
+The UI and history API keep slashes in collection routes and item names as literal separators.
+Argus uses the longest known collection route and treats the rest as the item name. A singleton
+uses the collection alone, for example `/items/longhorn/system` or `/v1/history/longhorn/system`.
+The status page displays names that Gatehouse would reject or normalize as plain text.
+
 - **The status page** is server-rendered (`html/template`), without JavaScript, refreshing every
   60 s:
   - open incidents, suppressions and active maintenance first;
@@ -868,7 +873,8 @@ its own Service, so a misconfigured route can only ever reach what its Service e
     client identity. The UI serves `/health` as an alias of `/healthz` for that reason, and the
     move is complete only when that Gatus check is green again.
   - Reverting reverses the order: detach the Argus route, then restore Gatus's.
-- **`/watchdog`** returns `200 {"status":"up"}` only when all of these hold:
+- **`/watchdog`** requires `store` when `publicAddress` is configured. It returns
+  `200 {"status":"up"}` only when all of these hold:
   - the scheduler ticked within 60 s;
   - every item has a completed sample within its maximum sample age (the same value `stale`
     uses). After start, an item gets that same age as grace before its first sample, so a slow

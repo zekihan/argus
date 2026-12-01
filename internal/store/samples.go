@@ -161,7 +161,7 @@ func updateItem(ctx context.Context, tx *sql.Tx, sample Sample, owner, failures 
 		ON CONFLICT (collection, item) DO UPDATE SET
 			owner = excluded.owner, healthy = excluded.healthy, failures = excluded.failures,
 			sampled_at = excluded.sampled_at,
-			expires_at = excluded.expires_at, latency_ns = excluded.latency_ns,
+			expires_at = excluded.expires_at, latency_ns = coalesce(excluded.latency_ns, items.latency_ns),
 			last_failure_at = coalesce(excluded.last_failure_at, items.last_failure_at)`,
 		sample.Collection, sample.Item, owner, sample.Healthy, failures, end,
 		sample.EndedAt.Add(sample.ValidFor).UnixNano(), lastFailure, sample.Latency,
