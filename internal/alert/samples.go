@@ -262,6 +262,10 @@ func (e *Engine) reconcileInventory(
 func (e *Engine) Fresh(now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.fresh(now)
+}
+
+func (e *Engine) fresh(now time.Time) bool {
 	for _, c := range e.collections {
 		if len(c.items) == 0 && !within(now, c.last, e.started, c.MaxAge) {
 			return false

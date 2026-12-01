@@ -138,7 +138,9 @@ func (e *Engine) measure(
 			w := i.Windows[f.Dimension]
 			p := c.Policy.ForDimension(f.Dimension)
 			if !waiting {
-				revalidateWindow(i, &w, boundary, eligible)
+				if !e.promoting(i) {
+					revalidateWindow(i, &w, boundary, eligible)
+				}
 				advanceWindow(&w, p, sample.end, boundary, eligible)
 			}
 			if w.Cap == "" && i.Continuous.Count >= p.MinFailures &&

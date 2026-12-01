@@ -31,6 +31,7 @@ type scenario struct {
 	cfg    config.Alerting
 	specs  []Collection
 	db     *store.Store
+	dbPath string
 	queued []string
 }
 
@@ -126,7 +127,8 @@ func (s *scenario) empty() {
 
 func (s *scenario) persist() {
 	s.t.Helper()
-	db, err := store.Open(s.t.Context(), filepath.Join(s.t.TempDir(), "argus.db"), false, nil)
+	s.dbPath = filepath.Join(s.t.TempDir(), "argus.db")
+	db, err := store.Open(s.t.Context(), s.dbPath, false, nil)
 	if err != nil {
 		s.t.Fatal(err)
 	}

@@ -113,6 +113,7 @@ type ResolvedIncident struct {
 	ID      int64
 	Subject string
 	Elapsed time.Duration
+	Since   time.Time
 }
 
 type CollapsedIncident struct {
@@ -123,7 +124,10 @@ type CollapsedIncident struct {
 }
 
 // Render formats a batch as Telegram outbox parts.
-func Render(batch Batch) []Part {
+func Render(batch Batch) []Part { return Split(batch.Lines()) }
+
+// Lines returns the unescaped lines and the incident ids they represent.
+func (batch Batch) Lines() []Line {
 	var header []string
 	if count := len(batch.Firing); count > 0 {
 		header = append(header, "FIRING "+strconv.Itoa(count))
@@ -146,10 +150,11 @@ func Render(batch Batch) []Part {
 		})
 	}
 	for _, incident := range batch.Resolved {
-		lines = append(lines, Line{
-			Text:        "resolved: " + incident.Subject + " after " + compact(incident.Elapsed),
-			IncidentIDs: []int64{incident.ID},
-		})
+		text := "resolved: " + incident.Subject + " after " + compact(incident.Elapsed)
+		if !incident.Since.IsZero() {
+			text += ", since " + clock(incident.Since) + " UTC"
+		}
+		lines = append(lines, Line{Text: text, IncidentIDs: []int64{incident.ID}})
 	}
 	for _, incident := range batch.Collapsed {
 		lines = append(lines, Line{
@@ -161,7 +166,7 @@ func Render(batch Batch) []Part {
 	if batch.StatusURL != "" {
 		lines = append(lines, Line{Text: batch.StatusURL})
 	}
-	return Split(lines)
+	return lines
 }
 
 func renderFiring(incident FiringIncident, now time.Time, showUTC bool) string {

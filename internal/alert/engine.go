@@ -85,13 +85,13 @@ type Engine struct {
 	meta        map[string]string
 	modeWrites  map[string]string
 	mutes       []config.Mute
-	outboxRefs  map[int64]bool
 
 	shadowSince    time.Time
 	shadowNotices  []store.Notification
 	selfTestClosed *Incident
 	testFired      time.Time
 	testResolved   time.Time
+	delivery       *delivery
 }
 
 type collectionState struct {
@@ -281,7 +281,13 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) {
 	}
 	e.evaluateSelfTest(now)
 	e.shadow(ctx, now)
+	if e.delivery != nil {
+		e.stageDelivery(ctx, now)
+	}
 	e.persist(ctx)
+	if e.delivery != nil {
+		e.observeNotifier(now)
+	}
 }
 
 // Flush writes the final state after all sample and delivery workers have stopped.
@@ -356,9 +362,6 @@ func (e *Engine) restore(ctx context.Context) error {
 			return err
 		}
 	}
-	if e.alertingEnabled() {
-		e.restoreOutboxReferences(ctx)
-	}
 	return nil
 }
 
@@ -374,22 +377,20 @@ func (e *Engine) alertingEnabled() bool {
 	return false
 }
 
-func (e *Engine) restoreOutboxReferences(ctx context.Context) {
+func (e *Engine) restoreOutboxReferences(ctx context.Context) error {
 	rows, err := e.db.OutboxIncidents(ctx)
 	if err != nil {
-		e.logger.WarnContext(ctx, "Alert outbox references unavailable")
-		return
+		return err
 	}
-	e.outboxRefs = make(map[int64]bool, len(rows))
 	for _, row := range rows {
-		if e.incidents[row.ID] == nil {
-			if err := e.restoreIncident(ctx, row); err != nil {
-				e.logger.WarnContext(ctx, "Alert outbox incident unavailable")
-				continue
-			}
+		if e.incidents[row.ID] != nil {
+			continue
 		}
-		e.outboxRefs[row.ID] = true
+		if err := e.restoreIncident(ctx, row); err != nil {
+			e.logger.WarnContext(ctx, "Alert outbox incident unavailable")
+		}
 	}
+	return nil
 }
 
 func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error {
@@ -402,6 +403,10 @@ func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error 
 		return nil
 	}
 	e.incidents[incident.ID] = &incident
+	if incident.deliveryTest() {
+		incident.fresh = true
+		return nil
+	}
 	c := e.collections[incident.Collection]
 	if c == nil || (c.Unit != config.UnitItem && incident.Item != "") {
 		incident.fresh = true
@@ -508,18 +513,22 @@ func (e *Engine) incidentRows() []store.Incident {
 func (e *Engine) active(i *Incident) bool {
 	// The persisted delivered level and Done flag are the resolution
 	// intent. Closing during groupWait leaves that intent on the active row.
-	return i.State != closed || e.outboxRefs[i.ID] || (!i.Real.Done && i.Real.Level != none) ||
+	return i.State != closed || (e.delivery != nil && e.delivery.references[i.ID] > 0) ||
+		(!i.Real.Done && i.Real.Level != none) ||
 		(!i.Shadow.Done && i.Shadow.Level != none && i.Mode == config.ModeShadow)
 }
 
 func (e *Engine) persist(ctx context.Context) {
-	if e.db != nil && (len(e.dirty)+len(e.shadowNotices)+len(e.modeWrites) > 0) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	update := store.AlertWrite{
+		Incidents: e.incidentRows(), Notifications: e.shadowNotices, Meta: e.modeWrites,
+	}
+	if d := e.delivery; d != nil {
+		d.collectWrites(&update)
+	}
+	if e.db != nil && hasAlertWrites(update) {
+		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		update := store.AlertWrite{
-			Incidents: e.incidentRows(), Notifications: e.shadowNotices, Meta: e.modeWrites,
-		}
-		if err := e.db.WriteAlerts(ctx, update); err != nil {
+		if err := e.db.WriteAlerts(writeCtx, update); err != nil {
 			e.logger.ErrorContext(
 				ctx,
 				"Alert store write failed",
@@ -536,4 +545,12 @@ func (e *Engine) persist(ctx context.Context) {
 	clear(e.dirty)
 	clear(e.modeWrites)
 	e.shadowNotices = nil
+	if d := e.delivery; d != nil {
+		d.clearWrites()
+	}
+}
+
+func hasAlertWrites(update store.AlertWrite) bool {
+	return len(update.Incidents)+len(update.Notifications)+len(update.Enqueue)+
+		len(update.Remove)+len(update.Meta) > 0
 }

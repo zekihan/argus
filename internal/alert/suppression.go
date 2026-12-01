@@ -17,7 +17,7 @@ func (s Suppression) active() bool {
 
 func (e *Engine) updateSuppression(i *Incident, now time.Time) {
 	c := e.collections[i.Collection]
-	if c == nil || i.State == closed || i.selfTest() {
+	if c == nil || i.State == closed || i.selfTest() || i.deliveryTest() {
 		return
 	}
 	old := i.Suppression
