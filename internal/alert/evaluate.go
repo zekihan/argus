@@ -19,7 +19,16 @@ func (e *Engine) evaluate(
 	if g := e.gates[c.Gate]; i != nil && g != nil && i == g.flap {
 		return
 	}
-	failures, opaque := sample.alertFailures(c, s.key.Item)
+	if sample.unobservedItem(c, s.key.Item) {
+		// The summary owns the collector failure and suppresses these items.
+		if i != nil {
+			i.Last, i.fresh = sample.end, true
+			e.mark(i)
+		}
+		return
+	}
+	failures := sample.alertFailures(c)
+	opaque := sample.collectorFailure()
 	if len(failures) == 0 && !continuesThroughCollectionError(i, opaque) {
 		if i != nil {
 			i.sampleStart = sample.start
@@ -42,26 +51,28 @@ func (e *Engine) evaluate(
 	e.mark(i)
 }
 
-func (sample observation) alertFailures(c *collectionState, item string) ([]Failure, bool) {
-	opaque := len(sample.failures) != 0 &&
-		!slices.ContainsFunc(sample.failures, func(f Failure) bool {
-			return f.Dimension != collectionDimension
-		})
-	if opaque && item != "" && c.collectionFailed {
-		// Keep observed item windows. The summary owns the collection failure.
-		return nil, true
-	}
+func (sample observation) unobservedItem(c *collectionState, item string) bool {
+	return item != "" && c.collectionFailed && len(sample.failures) == 1 &&
+		sample.failures[0].Dimension == collectionDimension
+}
+
+func (sample observation) collectorFailure() bool {
+	return len(sample.failures) == 1 && sample.failures[0].Dimension == collectionDimension &&
+		len(sample.failures[0].Items) == 0
+}
+
+func continuesThroughCollectionError(i *Incident, opaque bool) bool {
+	return opaque && i != nil && len(i.Windows) != 0
+}
+
+func (sample observation) alertFailures(c *collectionState) []Failure {
 	var out []Failure
 	for _, f := range sample.failures {
 		if severity(c.Policy.ForDimension(f.Dimension).Notify) != none {
 			out = append(out, f)
 		}
 	}
-	return out, opaque
-}
-
-func continuesThroughCollectionError(i *Incident, opaque bool) bool {
-	return opaque && i != nil && len(i.Windows) != 0
+	return out
 }
 
 func resumeGap(interval time.Duration) time.Duration {

@@ -164,7 +164,7 @@ func (e *Engine) observeCollection(ctx context.Context, c *collectionState, b *b
 func (e *Engine) recordSamples(c *collectionState, b *batchObservation) {
 	if b.summary != nil && b.end.After(c.last) {
 		_, bad := b.summary.Failures[collectionDimension]
-		if c.hasSummary && (c.collectionFailed != bad || b.end.Sub(c.last) > c.MaxAge) {
+		if c.hasSummary && b.end.Sub(c.last) > c.MaxAge {
 			c.summarySince = b.start
 		}
 		c.last, c.hasSummary, c.collectionFailed = b.end, true, bad
