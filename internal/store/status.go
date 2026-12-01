@@ -70,15 +70,20 @@ func (s *Store) Incident(ctx context.Context, id int64) ([]Incident, error) {
 func (s *Store) RecentIncidents(
 	ctx context.Context, since time.Time, before *SampleCursor, limit int,
 ) ([]Incident, error) {
+	query, args := recentIncidentsQuery(since, before, limit)
+	return readRows(ctx, s.reader, scanIncident, query, args...)
+}
+
+func recentIncidentsQuery(since time.Time, before *SampleCursor, limit int) (string, []any) {
 	query := `SELECT id, collection, item, closed_at, active, document
-		FROM incidents WHERE active = 0 AND closed_at >= ?`
+		FROM incidents INDEXED BY incidents_retention WHERE active = 0 AND closed_at >= ?`
 	args := []any{since.UnixNano()}
 	if before != nil {
 		query += ` AND (closed_at, id) < (?, ?)`
 		args = append(args, before.EndedAt.UnixNano(), before.ID)
 	}
 	query += ` ORDER BY closed_at DESC, id DESC LIMIT ?`
-	return readRows(ctx, s.reader, scanIncident, query, append(args, pageRows(limit))...)
+	return query, append(args, pageRows(limit))
 }
 
 // RecentNotifications excludes message bodies from the status page read.
