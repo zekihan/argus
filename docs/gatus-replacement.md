@@ -873,7 +873,8 @@ The status page displays names that Gatehouse would reject or normalize as plain
     client identity. The UI serves `/health` as an alias of `/healthz` for that reason, and the
     move is complete only when that Gatus check is green again.
   - Reverting reverses the order: detach the Argus route, then restore Gatus's.
-- **`/watchdog`** returns `200 {"status":"up"}` only when all of these hold:
+- **`/watchdog`** requires `store` when `publicAddress` is configured. It returns
+  `200 {"status":"up"}` only when all of these hold:
   - the scheduler ticked within 60 s;
   - every item has a completed sample within its maximum sample age (the same value `stale`
     uses). After start, an item gets that same age as grace before its first sample, so a slow

@@ -2,8 +2,13 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"net"
+	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -58,20 +63,63 @@ func (c *Config) validateTokens() error {
 }
 
 func (c *Config) validateListeners() error {
-	if err := port("listenAddress", c.ListenAddress); err != nil {
-		return err
-	}
 	if c.TLS != nil && (!absFile(c.TLS.CertFile) || !absFile(c.TLS.KeyFile)) {
 		return errors.New("tls.certFile and tls.keyFile must be absolute file paths")
 	}
-	for _, listener := range []struct{ name, address string }{
-		{"metricsAddress", c.MetricsAddress}, {"uiAddress", c.UIAddress}, {"publicAddress", c.PublicAddress},
-	} {
-		if listener.address != "" {
-			if err := port(listener.name, listener.address); err != nil {
-				return err
+	listeners := []struct{ name, address string }{
+		{"listenAddress", c.ListenAddress},
+		{"metricsAddress", c.MetricsAddress},
+		{"uiAddress", c.UIAddress},
+		{"publicAddress", c.PublicAddress},
+	}
+	addresses := make([]bindAddress, 0, len(listeners))
+	for i, listener := range listeners {
+		if i != 0 && listener.address == "" {
+			continue
+		}
+		address, err := parseBindAddress(listener.name, listener.address)
+		if err != nil {
+			return err
+		}
+		for _, previous := range addresses {
+			if address.overlaps(previous) {
+				return fmt.Errorf("%s and %s bind overlapping addresses on port %d",
+					previous.name, listener.name, address.port)
 			}
 		}
+		addresses = append(addresses, address)
 	}
 	return nil
+}
+
+type bindAddress struct {
+	name string
+	host string
+	port int
+}
+
+func (a bindAddress) overlaps(b bindAddress) bool {
+	return a.port == b.port && (a.host == b.host || a.host == "" || b.host == "")
+}
+
+func parseBindAddress(name, address string) (bindAddress, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return bindAddress{}, fmt.Errorf("%s must be host:port with a valid port", name)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || strings.Trim(port, "0123456789") != "" || number < 1 || number > 65535 {
+		return bindAddress{}, fmt.Errorf("%s port must be between 1 and 65535", name)
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.WithZone("").IsUnspecified() {
+			host = ""
+		} else {
+			host = ip.String()
+		}
+	} else {
+		host = strings.ToLower(host)
+	}
+	return bindAddress{name: name, host: host, port: number}, nil
 }

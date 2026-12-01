@@ -488,6 +488,9 @@ func (c *Config) Validate() error {
 	); err != nil {
 		return err
 	}
+	if c.PublicAddress != "" && c.Store == nil {
+		return errors.New("publicAddress requires store for watchdog health")
+	}
 	if c.Store != nil {
 		if err := c.Store.validate(); err != nil {
 			return err
@@ -505,20 +508,6 @@ func (s Store) validate() error {
 	}
 	if from := s.ImportLedgerFrom; from != nil && (!Name(from.Namespace) || !Object(from.Name)) {
 		return errors.New("store.importLedgerFrom must name a ConfigMap namespace and name")
-	}
-	return nil
-}
-
-// port validates a host:port address with a port between 1 and 65535.
-func port(name, addr string) error {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("%s must be host:port with a valid port", name)
-	}
-	portNumber, err := strconv.Atoi(port)
-	if err != nil || strings.Trim(port, "0123456789") != "" || portNumber < 1 ||
-		portNumber > 65535 {
-		return fmt.Errorf("%s port must be between 1 and 65535", name)
 	}
 	return nil
 }

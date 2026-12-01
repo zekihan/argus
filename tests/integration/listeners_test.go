@@ -21,9 +21,11 @@ func TestStatusListenersStayIsolated(t *testing.T) {
 	address, uiAddress, publicAddress := freeAddress(t), freeAddress(t), freeAddress(t)
 	tokenFile := filepath.Join(dir, "token")
 	write(t, tokenFile, []byte(monitoringToken))
-	data, err := json.Marshal(map[string]string{
+	data, err := json.Marshal(map[string]any{
 		"listenAddress": address, "uiAddress": uiAddress, "publicAddress": publicAddress,
 		"metricsAddress": "", "tokenFile": tokenFile,
+		"store":    map[string]string{"path": filepath.Join(dir, "argus.db")},
+		"alerting": map[string]string{"mode": "shadow"},
 	})
 	if err != nil {
 		t.Fatal(err)
