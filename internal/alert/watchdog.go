@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/zekihan/argus/internal/notify/telegram"
@@ -95,6 +96,10 @@ func (e *Engine) checkChat(ctx context.Context) {
 	fingerprint := d.tests.fingerprint
 	e.mu.Unlock()
 	outcome := d.bot.CheckChat(ctx)
+	if outcome.Code != telegram.OK && ctx.Err() == nil {
+		e.logger.WarnContext(ctx, "Notifier chat check failed",
+			slog.String("code", string(outcome.Code)))
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if d.tests.fingerprint == fingerprint {

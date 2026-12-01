@@ -1,11 +1,15 @@
 package alert
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zekihan/go-commons/metrics"
 
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/notify/telegram"
@@ -202,5 +206,33 @@ func TestNotifierRejectsAgedOutbox(t *testing.T) {
 	s.now = s.now.Add(time.Second)
 	if status, _ := s.e.NotifierStatus(s.now); status.Healthy || status.Reason() != "outbox_stale" {
 		t.Fatal(status)
+	}
+}
+
+func notifierScenario(t *testing.T) (*scenario, *fakeBotAPI) {
+	t.Helper()
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.persist()
+	s.e.metrics = metrics.New()
+	bot := newFakeBot(t)
+	s.delivery(bot.client, false)
+	s.e.checkCredentials()
+	s.e.checkChat(t.Context())
+	s.tick()
+	if !s.sendOne() {
+		t.Fatal("missing setup request")
+	}
+	return s, bot
+}
+
+func TestNotifierLogsChatCheckCode(t *testing.T) {
+	s, bot := notifierScenario(t)
+	var logs bytes.Buffer
+	s.e.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	bot.setChat(botReply{status: http.StatusBadGateway, body: "upstream detail"})
+	s.e.checkChat(t.Context())
+	if strings.Count(logs.String(), "code=unavailable") != 1 ||
+		strings.Contains(logs.String(), "upstream detail") {
+		t.Fatal(logs.String())
 	}
 }

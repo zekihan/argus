@@ -135,6 +135,12 @@ func (b *fakeBotAPI) enqueue(replies ...botReply) {
 	b.replies = append(b.replies, replies...)
 }
 
+func (b *fakeBotAPI) setChat(reply botReply) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chat = reply
+}
+
 func (b *fakeBotAPI) sent() []botCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
