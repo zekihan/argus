@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -86,11 +85,13 @@ type Engine struct {
 	meta        map[string]string
 	modeWrites  map[string]string
 	mutes       []config.Mute
+	outboxRefs  map[int64]bool
 
-	shadowSince   time.Time
-	shadowNotices []store.Notification
-	testFired     time.Time
-	testResolved  time.Time
+	shadowSince    time.Time
+	shadowNotices  []store.Notification
+	selfTestClosed *Incident
+	testFired      time.Time
+	testResolved   time.Time
 }
 
 type collectionState struct {
@@ -131,6 +132,7 @@ type Incident struct {
 	Level    level         `json:"level"`
 	Reminder time.Duration `json:"reminder"`
 
+	Continuous  failureRun        `json:"continuous,omitzero"`
 	Windows     map[string]window `json:"windows,omitempty"`
 	Failures    []Failure         `json:"failures,omitempty"`
 	Items       []string          `json:"items,omitempty"`
@@ -139,7 +141,9 @@ type Incident struct {
 	Real        Delivery          `json:"real"`
 	Shadow      Delivery          `json:"shadow"`
 
-	fresh bool
+	sampleStart time.Time
+	fresh       bool
+	unknown     map[string]any
 }
 
 type Suppression struct {
@@ -160,13 +164,16 @@ type Delivery struct {
 }
 
 type window struct {
-	Mature        bool              `json:"mature,omitempty"`
-	Cap           string            `json:"cap,omitempty"`
-	Start         time.Time         `json:"start"`
-	Eligible      time.Time         `json:"eligible,omitzero"`
-	Count         int               `json:"count"`
-	EligibleCount int               `json:"eligibleCount"`
-	Recoveries    map[string]uint64 `json:"recoveries,omitempty"`
+	Mature        bool      `json:"mature,omitempty"`
+	Cap           string    `json:"cap,omitempty"`
+	Eligible      time.Time `json:"eligible,omitzero"`
+	EligibleCount int       `json:"eligibleCount"`
+}
+
+type failureRun struct {
+	Start      time.Time         `json:"start"`
+	Count      int               `json:"count"`
+	Recoveries map[string]uint64 `json:"recoveries,omitempty"`
 }
 
 type Failure struct {
@@ -222,10 +229,11 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 		Route: SelfTestCollection, Gate: "", Items: []string{SelfTestItem},
 		BuiltIn: true, Unit: config.UnitItem, Interval: time.Minute, MaxAge: 3 * time.Minute,
 		Policy: config.Policy{Failure: config.FailurePolicy{
-			Notify: config.NotifyNone, After: 2 * time.Minute, MinFailures: 2,
+			Notify: config.NotifyQuiet, After: 2 * time.Minute, MinFailures: 2,
 		}, ResolveAfter: 2 * time.Minute},
 	})
 	e.resolveGatePaths()
+	e.logUnmatchedPatterns(ctx)
 	if err := e.restore(ctx); err != nil {
 		return nil, err
 	}
@@ -270,9 +278,16 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) {
 	for _, i := range e.incidents {
 		e.updateSuppression(i, now)
 	}
+	e.evaluateSelfTest(now)
 	e.shadow(ctx, now)
 	e.persist(ctx)
-	e.observeSelfTest(now)
+}
+
+// Flush writes the final state after all sample and delivery workers have stopped.
+func (e *Engine) Flush(ctx context.Context) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.persist(context.WithoutCancel(ctx))
 }
 
 func (e *Engine) SchedulerFailed(ctx context.Context) {
@@ -323,6 +338,7 @@ func (e *Engine) restore(ctx context.Context) error {
 		return err
 	}
 	e.meta = meta
+	e.restoreGates(meta)
 	for _, c := range e.collections {
 		previous := meta[store.AlertModePrefix+c.Route]
 		if c.Route != SelfTestCollection && previous != c.mode &&
@@ -339,12 +355,45 @@ func (e *Engine) restore(ctx context.Context) error {
 			return err
 		}
 	}
+	if e.alertingEnabled() {
+		e.restoreOutboxReferences(ctx)
+	}
 	return nil
+}
+
+func (e *Engine) alertingEnabled() bool {
+	if e.cfg.EffectiveMode("", "") != config.ModeOff {
+		return true
+	}
+	for _, c := range e.collections {
+		if c.mode != config.ModeOff {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) restoreOutboxReferences(ctx context.Context) {
+	rows, err := e.db.OutboxIncidents(ctx)
+	if err != nil {
+		e.logger.WarnContext(ctx, "Alert outbox references unavailable")
+		return
+	}
+	e.outboxRefs = make(map[int64]bool, len(rows))
+	for _, row := range rows {
+		if e.incidents[row.ID] == nil {
+			if err := e.restoreIncident(ctx, row); err != nil {
+				e.logger.WarnContext(ctx, "Alert outbox incident unavailable")
+				continue
+			}
+		}
+		e.outboxRefs[row.ID] = true
+	}
 }
 
 func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error {
 	var incident Incident
-	if json.Unmarshal(row.Document, &incident) != nil || incident.ID != row.ID ||
+	if incident.load(row.Document) != nil || incident.ID != row.ID ||
 		incident.Collection != row.Collection || incident.Item != row.Item {
 		return errors.New("store: invalid incident")
 	}
@@ -356,11 +405,14 @@ func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error 
 	if c == nil || (c.Unit != config.UnitItem && incident.Item != "") {
 		incident.fresh = true
 		e.close(ctx, nil, &incident, e.started, "removed")
+		e.mark(&incident)
 		return nil
 	}
 	incident.Mode = c.mode
 	incident.fresh = incident.State == closed
-	if !incident.fresh {
+	if incident.fresh {
+		e.mark(&incident)
+	} else {
 		c.subject(incident.Item).current = &incident
 		if incident.Reason == flappingReason && e.gates[c.Gate] != nil {
 			e.gates[c.Gate].flap = &incident
@@ -391,7 +443,9 @@ func (e *Engine) newIncident(s *subject, c *collectionState, at time.Time) *Inci
 		fresh: true,
 	}
 	s.current = i
-	if !s.selfTest {
+	if s.selfTest {
+		i.Mode = config.ModeOn
+	} else {
 		e.incidents[id] = i
 	}
 	return i
@@ -404,16 +458,6 @@ func (e *Engine) transition(ctx context.Context, i *Incident, next, reason strin
 	i.State, i.Reason = next, reason
 	if next == firing && i.Fired.IsZero() {
 		i.Fired = at
-	}
-	if i.Collection == SelfTestCollection && i.Item == SelfTestItem {
-		switch next {
-		case firing:
-			e.testFired = at
-		case closed:
-			if !i.Fired.IsZero() {
-				e.testResolved = at
-			}
-		}
 	}
 	e.logger.InfoContext(ctx, "Alert incident transition",
 		slog.Int64("incidentId", i.ID),
@@ -431,6 +475,9 @@ func (e *Engine) close(ctx context.Context, s *subject, i *Incident, at time.Tim
 		e.transition(ctx, i, closed, reason, at)
 	}
 	if s != nil {
+		if s.selfTest && !i.Fired.IsZero() {
+			e.selfTestClosed = i
+		}
 		s.current = nil
 	}
 }
@@ -445,7 +492,7 @@ func (e *Engine) incidentRows() []store.Incident {
 	rows := make([]store.Incident, 0, len(e.dirty))
 	for _, id := range slices.Sorted(maps.Keys(e.dirty)) {
 		i := e.incidents[id]
-		document, err := json.Marshal(i)
+		document, err := i.document()
 		if err != nil {
 			panic("invalid internal incident document")
 		}
@@ -458,7 +505,9 @@ func (e *Engine) incidentRows() []store.Incident {
 }
 
 func (e *Engine) active(i *Incident) bool {
-	return i.State != closed || (!i.Real.Done && i.Real.Level != none) ||
+	// The persisted delivered level and Done flag are the resolution
+	// intent. Closing during groupWait leaves that intent on the active row.
+	return i.State != closed || e.outboxRefs[i.ID] || (!i.Real.Done && i.Real.Level != none) ||
 		(!i.Shadow.Done && i.Shadow.Level != none && i.Mode == config.ModeShadow)
 }
 

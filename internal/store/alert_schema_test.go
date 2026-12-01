@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -70,5 +71,50 @@ func writeSchemaOne(t *testing.T, path string) {
 	}
 	if err := previous.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOutboxOverflowKeepsIncidentTransition(t *testing.T) {
+	db := openTestStore(t, filepath.Join(t.TempDir(), "argus.db"), false)
+	defer closeTestStore(t, db)
+	now := time.Now()
+	parts := make([]OutboxPart, MaxOutboxRows+1)
+	for i := range parts {
+		parts[i] = OutboxPart{ID: int64(i + 1), Text: "test", CreatedAt: now}
+	}
+	row := Incident{ID: 1, Collection: "test", Active: true, Document: json.RawMessage(`{}`)}
+	err := db.WriteAlerts(t.Context(), AlertWrite{Enqueue: parts, Incidents: []Incident{row}})
+	if !errors.Is(err, ErrOutboxFull) {
+		t.Fatal(err)
+	}
+	if rows, err := db.ActiveIncidents(t.Context()); err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	if rows, err := db.Outbox(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestClosedIncidentStaysActiveWhileReferencedByOutbox(t *testing.T) {
+	db := openTestStore(t, filepath.Join(t.TempDir(), "argus.db"), false)
+	defer closeTestStore(t, db)
+	now := time.Now()
+	row := Incident{ID: 1, Collection: "test", ClosedAt: now, Document: json.RawMessage(`{}`)}
+	part := OutboxPart{ID: 1, CreatedAt: now, Text: "test", IncidentIDs: []int64{row.ID}}
+	if err := db.WriteAlerts(t.Context(), AlertWrite{
+		Incidents: []Incident{row}, Enqueue: []OutboxPart{part},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := db.ActiveIncidents(t.Context()); err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	if err := db.WriteAlerts(t.Context(), AlertWrite{
+		Incidents: []Incident{row}, Remove: []int64{part.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := db.ActiveIncidents(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
 	}
 }

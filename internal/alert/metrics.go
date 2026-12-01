@@ -53,9 +53,24 @@ func (e *Engine) observeIncident(i *Incident) {
 	}
 }
 
-func (e *Engine) observeSelfTest(now time.Time) {
-	if e.metrics != nil {
-		e.metrics.Gauge("argus_selftest_ok", nil).Set(gauge(e.selfTestOK(now)))
+// SelfTestHealthy computes the metric even when the evaluator stops ticking.
+func (e *Engine) SelfTestHealthy() bool {
+	return e.SelfTestOK(e.now())
+}
+
+func (e *Engine) evaluateSelfTest(now time.Time) {
+	if i := e.selfTestClosed; i != nil {
+		if m, ok := i.notification(i.Real, now); ok && m.kind == kindResolved {
+			e.testResolved = now
+		}
+		e.selfTestClosed = nil
+	}
+	i := e.collections[SelfTestCollection].subject(SelfTestItem).current
+	if i != nil {
+		e.updateSuppression(i, now)
+		if m, ok := i.notification(i.Real, now); ok && m.kind == kindFiring {
+			i.Real, e.testFired = m.next, now
+		}
 	}
 }
 

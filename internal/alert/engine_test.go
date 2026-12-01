@@ -2,9 +2,11 @@ package alert
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,10 +265,11 @@ func TestFlappingGateAndDependentCap(t *testing.T) {
 		s.at(minute)
 		if minute%3 == 0 {
 			s.sample(testGate, testDim)
+			s.sample(testCheck, collectionDimension)
 		} else {
 			s.sample(testGate)
+			s.sample(testCheck, testDim)
 		}
-		s.sample(testCheck, testDim)
 		switch minute {
 		case 4:
 			m := s.expect(kindFiring)
@@ -531,6 +534,202 @@ func TestClosedShadowIncidentResolvesAfterRestart(t *testing.T) {
 	s.tick()
 	rows, err := s.db.Notifications(t.Context(), 0, 10)
 	if err != nil || len(rows) != 2 || rows[1].Kind != kindResolved {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestCollectorErrorsPreserveFailureWindows(t *testing.T) {
+	for name, dimension := range map[string]string{
+		"backups": "freshness", "certificates": "expiry",
+	} {
+		t.Run(name, func(t *testing.T) {
+			alerts := config.Alerting{}
+			spec := collection(testCheck, 0, 0, 1)
+			spec.Policy = alerts.ResolvedPolicies()[name]
+			s := newScenario(t, spec)
+			for minute := 0; minute <= int(spec.Policy.Failure.After.Minutes()); minute++ {
+				s.at(minute)
+				if minute%3 == 2 {
+					s.sample(testCheck, collectionDimension)
+				} else {
+					s.sample(testCheck, dimension)
+				}
+			}
+			if m := s.expect(
+				kindFiring,
+			); len(m.i.Failures) != 1 ||
+				m.i.Failures[0].Dimension != dimension {
+				t.Fatal(m.i.Failures)
+			}
+		})
+	}
+}
+
+func TestOpaqueSamplesDoNotCountAsDimensionFailures(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 3))
+	s.sample(testCheck, testDim)
+	for _, minute := range []int{1, 3} {
+		s.at(minute)
+		s.sample(testCheck, collectionDimension)
+		s.empty()
+		s.at(minute + 1)
+		s.sample(testCheck, testDim)
+	}
+	s.expect(kindFiring)
+}
+
+func TestGatedWindowResumesOnShortRestart(t *testing.T) {
+	s := gatedScenario(t)
+	s.persist()
+	for minute := range 4 {
+		s.at(minute)
+		if minute == 2 {
+			s.start()
+			s.sample(testCheck, testDim)
+			s.empty()
+			s.sample(testGate)
+			s.empty()
+			continue
+		}
+		s.sample(testGate)
+		s.sample(testCheck, testDim)
+		if minute < 3 {
+			s.empty()
+		}
+	}
+	if got := s.expect(kindFiring).i.Collection; got != testCheck {
+		t.Fatal(got)
+	}
+}
+
+func TestMatureUndeliveredWindowExpiresOnLongRestart(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 3*time.Minute, 0, 2))
+	s.persist()
+	for minute := range 4 {
+		s.at(minute)
+		s.sample(testCheck, testDim)
+		s.tick()
+	}
+	s.expect(kindFiring)
+	s.at(15)
+	s.start()
+	s.sample(testCheck, testDim)
+	s.empty()
+	s.at(18)
+	s.sample(testCheck, testDim)
+	s.expect(kindFiring)
+}
+
+func TestGateIgnoresSilentDimensionsAndMutedItems(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[0].Policy.Dimensions = map[string]config.DimensionOverride{
+		"robustness": {Notify: config.NotifyNone},
+	}
+	s.cfg.Mute = []config.Mute{{
+		Item: testGate + "/*", Until: monday.Add(time.Hour), Reason: "test",
+	}}
+	s.start()
+	for minute := range 4 {
+		s.at(minute)
+		s.send(
+			sample(testGate, "", s.now, s.now, "robustness"),
+			sample(testGate, "namespace/other", s.now, s.now, testDim),
+		)
+		s.sample(testCheck, testDim)
+		if minute < 3 {
+			s.empty()
+		}
+	}
+	if got := s.expect(kindFiring).i.Collection; got != testCheck {
+		t.Fatal(got)
+	}
+}
+
+func TestStaleGatesRecordFlappingTransitions(t *testing.T) {
+	s := gatedScenario(t)
+	for _, minute := range []int{0, 5, 10} {
+		s.at(minute)
+		if minute > 0 {
+			s.tick()
+			s.now = s.now.Add(time.Second)
+		}
+		s.sample(testGate)
+	}
+	if m := s.expect(kindFiring); m.i.Collection != testGate || m.i.Reason != flappingReason {
+		t.Fatal(m.i)
+	}
+}
+
+func TestSelfTestRequiresFiringCandidate(t *testing.T) {
+	s := newScenario(t)
+	c := s.e.collections[SelfTestCollection]
+	c.Policy.Failure.Notify = config.NotifyNone
+	for minute := range 47 {
+		s.at(minute)
+		var failures []string
+		if minute/15%2 == 0 {
+			failures = []string{testDim}
+		}
+		s.send(sample(SelfTestCollection, SelfTestItem, s.now, s.now, failures...))
+		s.tick()
+	}
+	if s.e.SelfTestOK(s.now) {
+		t.Fatal("self-test passed with firing disabled")
+	}
+}
+
+func TestIncidentUpdatePreservesUnknownFields(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.persist()
+	s.sample(testCheck, testDim)
+	i := s.expect(kindFiring).i
+	var fields map[string]json.RawMessage
+	raw, err := json.Marshal(i)
+	if err != nil || json.Unmarshal(raw, &fields) != nil {
+		t.Fatal("could not encode incident", err)
+	}
+	fields["future"] = json.RawMessage(`{"metadata":"extra"}`)
+	fields["real"] = json.RawMessage(`{"level":0,"futureAck":"keep"}`)
+	raw, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.WriteAlerts(t.Context(), store.AlertWrite{Incidents: []store.Incident{{
+		ID: i.ID, Collection: testCheck, Active: true, Document: raw,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	s.at(1)
+	s.start()
+	s.sample(testCheck, testDim)
+	s.tick()
+	rows, err := s.db.ActiveIncidents(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	clear(fields)
+	if err := json.Unmarshal(rows[0].Document, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["future"]) != `{"metadata":"extra"}` ||
+		!strings.Contains(string(fields["real"]), `"futureAck":"keep"`) {
+		t.Fatal(fields)
+	}
+}
+
+func TestShadowRecordsKindForEachIncident(t *testing.T) {
+	s := newScenario(t, collection("a", 0, 0, 1), collection("b", 0, 0, 1))
+	s.cfg.Mode = config.ModeShadow
+	s.persist()
+	s.sample("a", testDim)
+	s.tick()
+	s.at(1)
+	s.sample("a")
+	s.sample("b", testDim)
+	s.tick()
+	rows, err := s.db.Notifications(t.Context(), 0, 10)
+	if err != nil || len(rows) != 3 || rows[1].Kind != kindFiring ||
+		rows[2].Kind != kindResolved || !slices.Equal(rows[0].IncidentIDs, rows[2].IncidentIDs) {
 		t.Fatal(rows, err)
 	}
 }

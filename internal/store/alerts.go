@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -43,6 +44,15 @@ type OutboxPart struct {
 	Effects     json.RawMessage
 }
 
+// ErrOutboxFull means the incident state was committed and the outbox update
+// was deferred. The caller can compact its queue and retry.
+var ErrOutboxFull = errors.New("store: outbox_full")
+
+// Exclude malformed and non-array documents from the reference index.
+const outboxReferences = `SELECT ref.value FROM outbox AS part,
+	json_each(CASE WHEN json_valid(part.incident_ids) THEN part.incident_ids ELSE '[]' END) AS ref
+	WHERE ref.type = 'integer' AND ref.key IS NOT NULL AND typeof(ref.key) = 'integer'`
+
 // AlertWrite commits related engine state, outbox parts, delivery
 // acknowledgements and private metadata together.
 type AlertWrite struct {
@@ -54,19 +64,25 @@ type AlertWrite struct {
 }
 
 func (s *Store) WriteAlerts(ctx context.Context, update AlertWrite) error {
-	return s.write(ctx, "alerts", func(tx *sql.Tx) error {
+	var overflow bool
+	err := s.write(ctx, "alerts", func(tx *sql.Tx) error {
+		accepted, err := updateOutbox(ctx, tx, update.Remove, update.Enqueue)
+		if err != nil {
+			return err
+		}
+		overflow = !accepted
 		for _, incident := range update.Incidents {
 			if err := writeIncident(ctx, tx, incident); err != nil {
 				return err
 			}
 		}
+		if overflow {
+			return nil
+		}
 		for _, notice := range update.Notifications {
 			if err := writeNotification(ctx, tx, notice); err != nil {
 				return err
 			}
-		}
-		if err := writeOutbox(ctx, tx, update.Remove, update.Enqueue); err != nil {
-			return err
 		}
 		for key, value := range update.Meta {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
@@ -76,12 +92,22 @@ func (s *Store) WriteAlerts(ctx context.Context, update AlertWrite) error {
 		}
 		return nil
 	})
+	if err == nil && overflow {
+		return ErrOutboxFull
+	}
+	return err
 }
 
 func writeIncident(ctx context.Context, tx *sql.Tx, row Incident) error {
 	var closed *int64
 	if !row.ClosedAt.IsZero() {
 		closed = new(row.ClosedAt.UnixNano())
+	}
+	if !row.Active {
+		if err := tx.QueryRowContext(ctx, `SELECT ? IN (`+outboxReferences+`)`, row.ID).
+			Scan(&row.Active); err != nil {
+			return err
+		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO incidents
 		(id, collection, item, closed_at, active, document) VALUES (?, ?, ?, ?, ?, ?)
@@ -100,6 +126,27 @@ func writeNotification(ctx context.Context, tx *sql.Tx, notice Notification) err
 		(at, kind, outcome, text, incident_ids) VALUES (?, ?, ?, ?, ?)`,
 		notice.At.UnixNano(), notice.Kind, notice.Outcome, notice.Text, string(ids))
 	return err
+}
+
+func updateOutbox(
+	ctx context.Context, tx *sql.Tx, remove []int64, parts []OutboxPart,
+) (bool, error) {
+	if len(parts) == 0 {
+		return true, writeOutbox(ctx, tx, remove, nil)
+	}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT bounded_outbox"); err != nil {
+		return false, err
+	}
+	err := writeOutbox(ctx, tx, remove, parts)
+	overflow := errors.Is(err, ErrOutboxFull)
+	if overflow {
+		_, err = tx.ExecContext(ctx, "ROLLBACK TO bounded_outbox")
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, "RELEASE bounded_outbox")
+	return !overflow, err
 }
 
 func writeOutbox(ctx context.Context, tx *sql.Tx, remove []int64, parts []OutboxPart) error {
@@ -131,7 +178,7 @@ func writeOutbox(ctx context.Context, tx *sql.Tx, remove []int64, parts []Outbox
 		return err
 	}
 	if count > MaxOutboxRows {
-		return errWrite
+		return ErrOutboxFull
 	}
 	return nil
 }
@@ -141,6 +188,14 @@ func (s *Store) ActiveIncidents(ctx context.Context) ([]Incident, error) {
 	return readRows(ctx, s.reader, scanIncident,
 		`SELECT id, collection, item, closed_at, active, document
 		FROM incidents WHERE active = 1 ORDER BY id`)
+}
+
+// OutboxIncidents includes incident documents referenced by stored parts,
+// including rows an older evaluator may have marked inactive.
+func (s *Store) OutboxIncidents(ctx context.Context) ([]Incident, error) {
+	return readRows(ctx, s.reader, scanIncident,
+		`SELECT id, collection, item, closed_at, active, document
+		FROM incidents WHERE id IN (`+outboxReferences+`) ORDER BY id`)
 }
 
 func scanIncident(rows *sql.Rows) (Incident, error) {

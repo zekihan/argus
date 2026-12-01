@@ -70,8 +70,11 @@ func (s *Store) Prune(ctx context.Context, cutoff time.Time) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM incidents WHERE active = 0 AND closed_at < ?`,
-			cutoff.UnixNano()); err != nil {
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM incidents WHERE active = 0 AND closed_at < ? AND id NOT IN (`+outboxReferences+`)`,
+			cutoff.UnixNano(),
+		); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM notifications WHERE at < ?`, cutoff.UnixNano())

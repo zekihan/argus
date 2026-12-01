@@ -43,13 +43,13 @@ func (e *Engine) Observe(ctx context.Context, batch store.Batch) {
 	}
 	var names []string
 	for route, b := range batches {
-		if name := e.collections[route].Gate; name != "" && b.end.Equal(e.gates[name].last) {
+		if name := e.collections[route].Gate; name != "" && b.end.Equal(e.gates[name].state.Last) {
 			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
-		e.flap(ctx, name, e.gates[name].last)
+		e.flap(ctx, name, e.gates[name].state.Last)
 	}
 }
 
@@ -102,7 +102,7 @@ func (e *Engine) updateGates(batches map[string]*batchObservation) {
 				healthy = false
 				continue
 			}
-			healthy = healthy && b.healthy()
+			healthy = healthy && e.gateHealthy(e.collections[route], b)
 			if b.end.After(at) {
 				at = b.end
 			}
@@ -111,12 +111,20 @@ func (e *Engine) updateGates(batches map[string]*batchObservation) {
 	}
 }
 
-func (b *batchObservation) healthy() bool {
-	if b.summary != nil && !b.summary.Healthy {
+func (e *Engine) gateHealthy(c *collectionState, b *batchObservation) bool {
+	failing := func(sample store.Sample) bool {
+		for dim := range sample.Failures {
+			if severity(c.Policy.ForDimension(dim).Notify) != none {
+				return true
+			}
+		}
+		return false
+	}
+	if b.summary != nil && !e.muted(c, "", b.end) && failing(*b.summary) {
 		return false
 	}
 	for _, sample := range b.items {
-		if !sample.Healthy {
+		if !e.muted(c, sample.Item, b.end) && failing(sample) {
 			return false
 		}
 	}
@@ -136,22 +144,14 @@ func (e *Engine) observeCollection(ctx context.Context, c *collectionState, b *b
 		e.evaluate(ctx, c, c.subject(""), singleObservation(*b.summary))
 	}
 	for _, item := range slices.Sorted(maps.Keys(b.items)) {
-		sample := b.items[item]
-		if item != "" && c.collectionFailed {
-			// The failing summary gates these items and owns the collection
-			// dimension. Item incidents wait for independent item data.
-			if _, bad := sample.Failures[collectionDimension]; bad {
-				continue
-			}
-		}
-		e.evaluate(ctx, c, c.subject(item), singleObservation(sample))
+		e.evaluate(ctx, c, c.subject(item), singleObservation(b.items[item]))
 	}
 }
 
 func (e *Engine) recordSamples(c *collectionState, b *batchObservation) {
 	if b.summary != nil && b.end.After(c.last) {
 		_, bad := b.summary.Failures[collectionDimension]
-		if !c.hasSummary || c.collectionFailed != bad || b.end.Sub(c.last) > c.MaxAge {
+		if c.hasSummary && (c.collectionFailed != bad || b.end.Sub(c.last) > c.MaxAge) {
 			c.summarySince = b.start
 		}
 		c.last, c.hasSummary, c.collectionFailed = b.end, true, bad
@@ -278,7 +278,9 @@ func (e *Engine) stale(ctx context.Context, now time.Time) {
 	routes := slices.Sorted(maps.Keys(e.collections))
 	for _, name := range slices.Sorted(maps.Keys(e.gates)) {
 		g := e.gates[name]
-		g.expire(now, e.gateAge(g))
+		if g.expire(now, e.gateAge(g)) {
+			e.saveGate(name, g)
+		}
 	}
 	for _, route := range routes {
 		c := e.collections[route]

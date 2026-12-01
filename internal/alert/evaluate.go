@@ -19,8 +19,11 @@ func (e *Engine) evaluate(
 	if g := e.gates[c.Gate]; i != nil && g != nil && i == g.flap {
 		return
 	}
-	failures := alertingFailures(c.Policy, sample.failures, s.selfTest)
-	if len(failures) == 0 {
+	failures, opaque := sample.alertFailures(c, s.key.Item)
+	if len(failures) == 0 && !continuesThroughCollectionError(i, opaque) {
+		if i != nil {
+			i.sampleStart = sample.start
+		}
 		e.passing(ctx, c, s, sample.end)
 		return
 	}
@@ -28,9 +31,10 @@ func (e *Engine) evaluate(
 		i = e.newIncident(s, c, sample.end)
 		e.transition(ctx, i, pending, failureReason(failures), sample.end)
 	}
+	i.sampleStart = sample.start
 	e.prepareFailure(c, i, sample.end)
-	e.measure(c, i, sample, failures)
-	if i.Level != none || s.selfTest && hasMatureWindow(i) {
+	e.measure(c, i, sample, failures, opaque)
+	if i.Level != none {
 		e.transition(ctx, i, firing, failureReason(i.Failures), sample.end)
 	} else if !i.Fired.IsZero() {
 		e.transition(ctx, i, firing, failureReason(failures), sample.end)
@@ -38,36 +42,42 @@ func (e *Engine) evaluate(
 	e.mark(i)
 }
 
-func alertingFailures(policy config.Policy, failed []Failure, selfTest bool) []Failure {
+func (sample observation) alertFailures(c *collectionState, item string) ([]Failure, bool) {
+	opaque := len(sample.failures) != 0 &&
+		!slices.ContainsFunc(sample.failures, func(f Failure) bool {
+			return f.Dimension != collectionDimension
+		})
+	if opaque && item != "" && c.collectionFailed {
+		// Keep observed item windows. The summary owns the collection failure.
+		return nil, true
+	}
 	var out []Failure
-	for _, f := range failed {
-		if selfTest || policy.ForDimension(f.Dimension).Notify != config.NotifyNone {
+	for _, f := range sample.failures {
+		if severity(c.Policy.ForDimension(f.Dimension).Notify) != none {
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, opaque
+}
+
+func continuesThroughCollectionError(i *Incident, opaque bool) bool {
+	return opaque && i != nil && len(i.Windows) != 0
+}
+
+func resumeGap(interval time.Duration) time.Duration {
+	return max(10*time.Minute, 2*interval)
 }
 
 func (e *Engine) prepareFailure(c *collectionState, i *Incident, at time.Time) {
-	if !i.fresh {
-		maxGap := max(10*time.Minute, 2*c.Interval)
-		gap := at.Sub(i.Last)
+	if !i.fresh && at.Sub(i.Last) > resumeGap(c.Interval) {
+		i.Continuous = failureRun{}
 		for dim, w := range i.Windows {
-			if gap > maxGap && !w.Mature {
+			if !w.Mature || i.delivered().Level == none {
 				delete(i.Windows, dim)
-				continue
-			}
-			w.Recoveries = make(map[string]uint64)
-			for _, name := range c.DependsOn {
-				if g := e.gates[name]; g != nil {
-					w.Recoveries[name] = g.generation
-				}
-			}
-			if len(c.DependsOn) > 0 {
-				w.Eligible, w.EligibleCount = time.Time{}, 0
+			} else {
 				w.Cap = ""
+				i.Windows[dim] = w
 			}
-			i.Windows[dim] = w
 		}
 		if len(i.Windows) == 0 && i.Fired.IsZero() {
 			i.Started = at
@@ -87,10 +97,12 @@ func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, at
 	i.fresh, i.Last = true, at
 	i.Level, i.CappedBy = none, ""
 	i.Windows, i.Failures, i.Items = make(map[string]window), nil, nil
+	i.Continuous = failureRun{}
 	if i.Fired.IsZero() || at.Sub(i.Passed) >= c.Policy.ResolveAfter {
 		e.close(ctx, s, i, at, "healthy")
 		if g := e.gates[c.Gate]; g != nil && !i.Fired.IsZero() {
-			g.history = []bool{true}
+			g.state.History = []bool{true}
+			e.saveGate(c.Gate, g)
 		}
 	} else {
 		e.transition(ctx, i, resolving, "healthy", at)
@@ -99,33 +111,49 @@ func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, at
 }
 
 func (e *Engine) measure(
-	c *collectionState, i *Incident, sample observation, failures []Failure,
+	c *collectionState, i *Incident, sample observation, failures []Failure, opaque bool,
 ) {
 	boundary, eligible := e.sampleGeneration(c, i.Item, sample)
+	waiting := !eligible && e.awaitingGate(c, sample.end)
+	if i.Continuous.Start.IsZero() {
+		i.Continuous.Start = sample.end
+		i.Continuous.Recoveries = e.recoveries(c)
+	}
+	i.Continuous.Count++
 	current := make(map[string]window)
 	for _, f := range failures {
-		if _, duplicate := current[f.Dimension]; duplicate {
-			continue
+		if _, seen := current[f.Dimension]; !seen {
+			w := i.Windows[f.Dimension]
+			p := c.Policy.ForDimension(f.Dimension)
+			if !waiting {
+				revalidateWindow(i, &w, boundary, eligible)
+				advanceWindow(&w, p, sample.end, boundary, eligible)
+			}
+			if w.Cap == "" && i.Continuous.Count >= p.MinFailures &&
+				sample.end.Sub(i.Continuous.Start) >= 3*p.After {
+				w.Cap = e.cap(c, i.Continuous.Recoveries)
+				w.Mature = w.Mature || w.Cap != ""
+			}
+			current[f.Dimension] = w
 		}
-		w := i.Windows[f.Dimension]
-		p := c.Policy.ForDimension(f.Dimension)
-		if i.delivered().Level == none && w.Cap == "" &&
-			(!eligible || w.Eligible.Before(boundary)) {
-			w.Mature = false
-		}
-		e.advanceWindow(c, &w, p, sample.end, boundary, eligible)
-		current[f.Dimension] = w
+	}
+	if opaque {
+		failures = preserveWindows(i, current, failures, boundary, eligible, waiting)
 	}
 	i.Windows = current
+	i.recordMatureWindows(c.Policy, failures)
+}
+
+func (i *Incident) recordMatureWindows(policy config.Policy, failures []Failure) {
 	i.Level, i.Reminder, i.CappedBy = none, 0, ""
-	i.Failures = i.Failures[:0]
+	i.Failures = nil
 	items := make(map[string]bool)
 	for _, f := range failures {
-		w := current[f.Dimension]
+		w := i.Windows[f.Dimension]
 		if !w.Mature {
 			continue
 		}
-		p := c.Policy.ForDimension(f.Dimension)
+		p := policy.ForDimension(f.Dimension)
 		i.recordMature(f, p)
 		if w.Cap != "" && (i.CappedBy == "" || w.Cap < i.CappedBy) {
 			i.CappedBy = w.Cap
@@ -135,6 +163,33 @@ func (e *Engine) measure(
 		}
 	}
 	i.Items = slices.Sorted(maps.Keys(items))
+}
+
+func preserveWindows(
+	i *Incident, current map[string]window, failures []Failure,
+	boundary time.Time, eligible, waiting bool,
+) []Failure {
+	for dimension, w := range i.Windows {
+		if dimension != collectionDimension {
+			if !waiting {
+				revalidateWindow(i, &w, boundary, eligible)
+			}
+			current[dimension] = w
+		}
+	}
+	for _, f := range i.Failures {
+		if f.Dimension != collectionDimension {
+			failures = append(failures, f)
+		}
+	}
+	return failures
+}
+
+func revalidateWindow(i *Incident, w *window, boundary time.Time, eligible bool) {
+	if i.delivered().Level == none && w.Cap == "" &&
+		(!eligible || w.Eligible.Before(boundary)) {
+		w.Mature = false
+	}
 }
 
 func (e *Engine) sampleGeneration(
@@ -161,55 +216,44 @@ func (i *Incident) recordMature(f Failure, p config.FailurePolicy) {
 	}
 }
 
-func (e *Engine) advanceWindow(
-	c *collectionState, w *window, p config.FailurePolicy, end, boundary time.Time, eligible bool,
+func advanceWindow(
+	w *window, p config.FailurePolicy, end, boundary time.Time, eligible bool,
 ) {
-	if w.Start.IsZero() {
-		w.Start = end
-		w.Recoveries = make(map[string]uint64)
-		for _, name := range c.DependsOn {
-			if g := e.gates[name]; g != nil {
-				w.Recoveries[name] = g.generation
-			}
-		}
-	}
-	w.Count++
-	if eligible {
-		if w.Eligible.IsZero() || w.Eligible.Before(boundary) {
-			w.Eligible, w.EligibleCount = end, 0
-		}
-		w.EligibleCount++
-		if w.EligibleCount >= p.MinFailures && end.Sub(w.Eligible) >= p.After {
-			w.Mature = true
-		}
-	} else {
+	if !eligible {
 		w.Eligible, w.EligibleCount = time.Time{}, 0
+		return
 	}
-	if w.Cap == "" && w.Count >= p.MinFailures && end.Sub(w.Start) >= 3*p.After {
-		w.Cap = e.cap(c, w)
-		w.Mature = w.Mature || w.Cap != ""
+	if w.Eligible.IsZero() || w.Eligible.Before(boundary) {
+		w.Eligible, w.EligibleCount = end, 0
+	}
+	w.EligibleCount++
+	if w.EligibleCount >= p.MinFailures && end.Sub(w.Eligible) >= p.After {
+		w.Mature = true
 	}
 }
 
-func (e *Engine) cap(c *collectionState, w *window) string {
-	if w.Recoveries == nil {
-		return ""
+func (e *Engine) recoveries(c *collectionState) map[string]uint64 {
+	if len(c.DependsOn) == 0 {
+		return nil
 	}
+	recoveries := make(map[string]uint64, len(c.DependsOn))
 	for _, name := range c.DependsOn {
-		if g := e.gates[name]; g != nil && g.generation-w.Recoveries[name] >= 2 {
+		if g := e.gates[name]; g != nil {
+			recoveries[name] = g.state.Generation
+		}
+	}
+	return recoveries
+}
+
+func (e *Engine) cap(c *collectionState, recoveries map[string]uint64) string {
+	for _, name := range c.DependsOn {
+		start, tracked := recoveries[name]
+		if g := e.gates[name]; tracked && g != nil && g.state.Generation >= start &&
+			g.state.Generation-start >= 2 {
 			return name
 		}
 	}
 	return ""
-}
-
-func hasMatureWindow(i *Incident) bool {
-	for _, w := range i.Windows {
-		if w.Mature {
-			return true
-		}
-	}
-	return false
 }
 
 func failureReason(failures []Failure) string {

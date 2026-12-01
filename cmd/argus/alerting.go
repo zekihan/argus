@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -30,8 +32,12 @@ func buildAlerting(
 	if cfg.Alerting != nil {
 		alerts = *cfg.Alerting
 	}
+	collections, err := alertCollections(cfg, r, alerts, hasAPI)
+	if err != nil {
+		return nil, err
+	}
 	e, err := alert.New(ctx, alert.Options{
-		Config: alerts, Collections: alertCollections(cfg, r, alerts, hasAPI), Store: db,
+		Config: alerts, Collections: collections, Store: db,
 		Logger: logger, Metrics: reg, QueueNow: r.QueueNow,
 	})
 	if err != nil {
@@ -50,7 +56,7 @@ func buildAlerting(
 
 func alertCollections(
 	cfg config.Config, r *runner.Runner, alerts config.Alerting, hasAPI bool,
-) []alert.Collection {
+) ([]alert.Collection, error) {
 	policies := alerts.ResolvedPolicies()
 	enabled := make(map[string]config.AlertSettings)
 	for _, check := range cfg.Enabled() {
@@ -58,7 +64,10 @@ func alertCollections(
 	}
 	var collections []alert.Collection
 	for _, entry := range r.Catalog() {
-		settings := enabled[entry.Check]
+		settings, ok := enabled[entry.Check]
+		if !ok {
+			return nil, errors.New("alerting: missing settings for registered check")
+		}
 		for _, c := range entry.Collections {
 			spec := alert.Collection{
 				Route:     c.Route,
@@ -90,7 +99,7 @@ func alertCollections(
 			MaxAge:   time.Duration(cfg.MaxSampleAgeSeconds) * time.Second,
 		})
 	}
-	return collections
+	return collections, nil
 }
 
 func selfTestBatch(sample probe.Sample) store.Batch {
@@ -111,6 +120,7 @@ func (a *alertRuntime) run(ctx context.Context, runChecks func(context.Context))
 	})
 	runChecks(ctx)
 	wg.Wait()
+	a.engine.Flush(ctx)
 }
 
 func requiresAlertAPI(cfg config.Config) bool {
@@ -119,6 +129,21 @@ func requiresAlertAPI(cfg config.Config) bool {
 	}
 	return slices.ContainsFunc(cfg.Enabled(), func(check config.EnabledCheck) bool {
 		return slices.Contains(check.DependsOn, config.APIServerGate) &&
-			cfg.Alerting.EffectiveMode(check.Name, "") != config.ModeOff
+			slices.ContainsFunc(check.AlertRoutes(), func(route string) bool {
+				return cfg.Alerting.EffectiveMode(route, check.Name) != config.ModeOff
+			})
+	})
+}
+
+func (a *alertRuntime) metricsHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		if r.URL.Path == "/metrics" {
+			ok := 0
+			if a.engine.SelfTestHealthy() {
+				ok = 1
+			}
+			_, _ = fmt.Fprintf(w, "argus_selftest_ok %d\n", ok)
+		}
 	})
 }

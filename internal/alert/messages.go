@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 )
 
 const (
+	maxShadowNotices = store.MaxOutboxRows
+
 	kindFiring       = "firing"
 	kindUpdate       = "update"
 	kindEscalation   = "escalation"
@@ -145,38 +148,27 @@ func (e *Engine) shadow(ctx context.Context, now time.Time) {
 	if !batchDue(&e.shadowSince, len(messages), now, e.cfg.GroupWait()) {
 		return
 	}
-	for _, group := range groupMessages(messages) {
-		for _, part := range e.render(group, now) {
+	byKind := make(map[string][]message)
+	for _, m := range messages {
+		byKind[m.kind] = append(byKind[m.kind], m)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		for _, part := range e.render(byKind[kind], now) {
+			if len(e.shadowNotices) == maxShadowNotices {
+				copy(e.shadowNotices, e.shadowNotices[1:])
+				e.shadowNotices = e.shadowNotices[:maxShadowNotices-1]
+			}
 			e.shadowNotices = append(e.shadowNotices, store.Notification{
-				At: now, Kind: group[0].kind, Outcome: config.ModeShadow,
+				At: now, Kind: kind, Outcome: config.ModeShadow,
 				Text: part.Text, IncidentIDs: part.IncidentIDs,
 			})
-			e.logNotification(ctx, group[0].kind, config.ModeShadow, part.IncidentIDs)
+			e.logNotification(ctx, kind, config.ModeShadow, part.IncidentIDs)
 		}
 	}
 	for _, m := range messages {
 		m.i.Shadow = m.next
 		e.mark(m.i)
 	}
-}
-
-func groupMessages(messages []message) [][]message {
-	var loud, silent []message
-	for _, m := range messages {
-		if m.quiet {
-			silent = append(silent, m)
-		} else {
-			loud = append(loud, m)
-		}
-	}
-	var groups [][]message
-	if len(loud) != 0 {
-		groups = append(groups, loud)
-	}
-	if len(silent) != 0 {
-		groups = append(groups, silent)
-	}
-	return groups
 }
 
 func (e *Engine) render(messages []message, now time.Time) []telegram.Part {

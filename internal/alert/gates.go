@@ -2,55 +2,75 @@ package alert
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"time"
 )
 
-const gateHistory = 10
+const (
+	gateHistory    = 10
+	gateMetaPrefix = "alert.gate."
+)
 
 type gate struct {
 	dependsOn, routes []string
-	healthy           bool
-	sampled           bool
-	since, last       time.Time
-	generation        uint64
-	history           []bool
+	ready             bool
+	state             gateState
 	flap              *Incident
 }
 
+type gateState struct {
+	Healthy    bool      `json:"healthy"`
+	Since      time.Time `json:"since"`
+	Last       time.Time `json:"last"`
+	Generation uint64    `json:"generation"`
+	History    []bool    `json:"history"`
+}
+
 func (g *gate) recent(now time.Time, maxAge time.Duration) bool {
-	return g.sampled && g.healthy && now.Sub(g.last) <= maxAge
+	return g.ready && g.state.Healthy && now.Sub(g.state.Last) <= maxAge
 }
 
-func (g *gate) expire(at time.Time, maxAge time.Duration) {
-	if g.healthy && !g.recent(at, maxAge) {
-		g.healthy = false
-		g.since = at
-		g.history = nil
+func (g *gate) expire(at time.Time, maxAge time.Duration) bool {
+	if !g.ready || !g.state.Healthy || g.recent(at, maxAge) {
+		return false
 	}
+	g.state.Healthy = false
+	g.state.Since = at
+	g.record(false)
+	return true
 }
 
-func (g *gate) observe(healthy bool, at time.Time) bool {
-	recovered := g.sampled && !g.healthy && healthy
-	if !g.sampled || g.healthy != healthy {
-		g.since = at
+func (g *gate) observe(healthy bool, at time.Time, maxGap time.Duration) bool {
+	state := &g.state
+	if !g.ready && at.Sub(state.Last) > maxGap {
+		*state = gateState{Generation: state.Generation}
+	}
+	recovered := !state.Last.IsZero() && !state.Healthy && healthy
+	if state.Last.IsZero() || state.Healthy != healthy {
+		state.Since = at
 	}
 	if recovered {
-		g.generation++
+		state.Generation++
 	}
-	g.sampled, g.healthy, g.last = true, healthy, at
-	if len(g.history) == gateHistory {
-		g.history = g.history[1:]
-	}
-	g.history = append(g.history, healthy)
+	g.ready, state.Healthy, state.Last = true, healthy, at
+	g.record(healthy)
 	return recovered
+}
+
+func (g *gate) record(healthy bool) {
+	if len(g.state.History) == gateHistory {
+		g.state.History = g.state.History[1:]
+	}
+	g.state.History = append(g.state.History, healthy)
 }
 
 func (g *gate) recoveredTwice() bool {
 	var count int
-	for index := 1; index < len(g.history); index++ {
-		if !g.history[index-1] && g.history[index] {
+	history := g.state.History
+	for index := 1; index < len(history); index++ {
+		if !history[index-1] && history[index] {
 			count++
 		}
 	}
@@ -58,7 +78,53 @@ func (g *gate) recoveredTwice() bool {
 }
 
 func (g *gate) stable() bool {
-	return len(g.history) == gateHistory && !slices.Contains(g.history, false)
+	return len(g.state.History) == gateHistory && !slices.Contains(g.state.History, false)
+}
+
+func (e *Engine) restoreGates(meta map[string]string) {
+	for name, g := range e.gates {
+		if raw := meta[gateMetaPrefix+name]; raw != "" {
+			var state gateState
+			if json.Unmarshal([]byte(raw), &state) == nil && len(state.History) <= gateHistory &&
+				!state.Last.After(e.started) {
+				g.state = state
+			}
+		}
+	}
+}
+
+func (e *Engine) saveGate(name string, g *gate) {
+	if e.db == nil {
+		return
+	}
+	raw, err := json.Marshal(g.state)
+	if err != nil {
+		panic("invalid internal gate state")
+	}
+	e.modeWrites[gateMetaPrefix+name] = string(raw)
+}
+
+func (e *Engine) awaitingGate(c *collectionState, at time.Time) bool {
+	var waiting bool
+	for _, name := range c.DependsOn {
+		g := e.gates[name]
+		if g == nil || !g.state.Healthy {
+			return false
+		}
+		if !g.ready {
+			if at.Sub(g.state.Last) > e.gateGap(g) {
+				return false
+			}
+			waiting = true
+		} else if !g.recent(at, e.gateAge(g)) {
+			return false
+		}
+	}
+	return waiting
+}
+
+func (e *Engine) gateGap(g *gate) time.Duration {
+	return resumeGap(e.collections[g.routes[0]].Interval)
 }
 
 func (e *Engine) resolveGatePaths() {
@@ -91,11 +157,11 @@ func (e *Engine) generation(c *collectionState, start, end time.Time) (time.Time
 	var boundary time.Time
 	for _, name := range c.DependsOn {
 		g := e.gates[name]
-		if g == nil || !g.recent(end, e.gateAge(g)) || start.Before(g.since) {
+		if g == nil || !g.recent(end, e.gateAge(g)) || start.Before(g.state.Since) {
 			return time.Time{}, false
 		}
-		if g.since.After(boundary) {
-			boundary = g.since
+		if g.state.Since.After(boundary) {
+			boundary = g.state.Since
 		}
 	}
 	return boundary, true
@@ -113,11 +179,13 @@ func (e *Engine) blocked(c *collectionState, at time.Time) string {
 
 func (e *Engine) observeGate(name string, healthy bool, at time.Time) {
 	g := e.gates[name]
-	if g == nil || !at.After(g.last) {
+	if g == nil || !at.After(g.state.Last) {
 		return
 	}
 	g.expire(at, e.gateAge(g))
-	if g.observe(healthy, at) && e.queue != nil {
+	recovered := g.observe(healthy, at, e.gateGap(g))
+	e.saveGate(name, g)
+	if recovered && e.queue != nil {
 		producers := make(map[string]bool)
 		for _, dependent := range e.collections {
 			if dependent.enabled() && slices.Contains(dependent.DependsOn, name) &&
