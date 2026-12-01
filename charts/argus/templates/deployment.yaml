@@ -1,4 +1,7 @@
-{{- $authSecret := required "accessControl.existingSecret must name an existing API token Secret" .Values.accessControl.existingSecret -}}
+{{- $authSecret := include "argus.legacyAuthSecret" . -}}
+{{- $statusPorts := include "argus.statusPorts" . | fromJson -}}
+{{- $useUI := hasKey $statusPorts "ui" -}}
+{{- $telegram := get (.Values.alerting | default dict) "telegram" -}}
 {{- $hosts := .Values.checks.hosts.enabled -}}
 {{- $pbs := .Values.checks.pbs.enabled -}}
 {{- if and $pbs (not .Values.pbs.existingSecret) -}}
@@ -58,6 +61,11 @@ spec:
             - name: metrics
               containerPort: 9090
               protocol: TCP
+            {{- range $name, $port := $statusPorts }}
+            - name: {{ $name }}
+              containerPort: {{ $port }}
+              protocol: TCP
+            {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:
@@ -66,8 +74,8 @@ spec:
           {{ $probe }}:
             httpGet:
               path: /healthz
-              port: api
-              scheme: {{ include "argus.scheme" $ }}
+              port: {{ ternary "ui" "api" $useUI }}
+              scheme: {{ ternary "HTTP" (include "argus.scheme" $) $useUI }}
             {{- toYaml $settings | nindent 12 }}
           {{- end }}
           volumeMounts:
@@ -77,9 +85,21 @@ spec:
             - name: config
               mountPath: /config
               readOnly: true
+            {{- if $authSecret }}
             - name: api-auth
               mountPath: /var/run/argus-auth
               readOnly: true
+            {{- end }}
+            {{- range .Values.accessControl.tokens }}
+            - name: api-auth-{{ .name }}
+              mountPath: {{ include "argus.consumerTokenDir" .name }}
+              readOnly: true
+            {{- end }}
+            {{- if $telegram }}
+            - name: telegram
+              mountPath: /etc/argus/telegram
+              readOnly: true
+            {{- end }}
             {{- if .Values.store.enabled }}
             - name: data
               mountPath: /data
@@ -120,6 +140,7 @@ spec:
         - name: config
           configMap:
             name: {{ include "argus.fullname" . }}-config
+        {{- if $authSecret }}
         - name: api-auth
           secret:
             secretName: {{ $authSecret | quote }}
@@ -127,6 +148,28 @@ spec:
             items:
               - key: {{ .Values.accessControl.secretKey | quote }}
                 path: token
+        {{- end }}
+        {{- range .Values.accessControl.tokens }}
+        - name: api-auth-{{ .name }}
+          secret:
+            secretName: {{ .existingSecret | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: {{ .secretKey | quote }}
+                path: token
+        {{- end }}
+        {{- if $telegram }}
+        - name: telegram
+          secret:
+            secretName: {{ $telegram.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $telegram.botTokenKey | default "token" | quote }}
+                path: token
+              - key: {{ $telegram.chatIDKey | default "chat_id" | quote }}
+                path: chat_id
+        {{- end }}
         {{- if .Values.store.enabled }}
         - name: data
           persistentVolumeClaim:

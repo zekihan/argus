@@ -35,6 +35,7 @@
     },
     "accessControl": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "existingSecret",
         "secretKey"
@@ -46,6 +47,296 @@
         "secretKey": {
           "type": "string",
           "minLength": 1
+        },
+        "tokens": {
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "existingSecret",
+              "secretKey"
+            ],
+            "properties": {
+              "name": {
+                "enum": [
+                  "default",
+                  "operator",
+                  "sdash"
+                ]
+              },
+              "existingSecret": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+              },
+              "secretKey": {
+                "$ref": "#/definitions/secretKey"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "public": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "alerting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "off",
+            "shadow",
+            "on"
+          ]
+        },
+        "modes": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\x00\\r\\n\\t]+$": {
+              "enum": [
+                "off",
+                "shadow",
+                "on"
+              ]
+            }
+          },
+          "propertyNames": {
+            "maxLength": 512
+          }
+        },
+        "source": {
+          "type": "string"
+        },
+        "statusURL": {
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^https?://[^/@?#\\s]+([/?#].*)?$"
+        },
+        "telegram": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "existingSecret"
+          ],
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+            },
+            "botTokenKey": {
+              "$ref": "#/definitions/secretKey"
+            },
+            "chatIDKey": {
+              "$ref": "#/definitions/secretKey"
+            }
+          }
+        },
+        "weeklyTest": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "weekday": {
+              "enum": [
+                "sun",
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat"
+              ]
+            },
+            "time": {
+              "type": "string",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+            }
+          }
+        },
+        "groupWaitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31622400
+        },
+        "policies": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(ingress|fast|service|access|hosts|cluster|certificates|backups|cronjobs|quick|domain|upstream)$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "afterSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 31622400
+                },
+                "minFailures": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "notify": {
+                  "enum": [
+                    "none",
+                    "quiet",
+                    "page"
+                  ]
+                },
+                "reminderSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 31622400
+                },
+                "resolveAfterSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 31622400
+                },
+                "dimensions": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9]([-_a-z0-9]{0,61}[a-z0-9])?$": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "afterSeconds": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 31622400
+                        },
+                        "minFailures": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "notify": {
+                          "enum": [
+                            "none",
+                            "quiet",
+                            "page"
+                          ]
+                        },
+                        "reminderSeconds": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 31622400
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "maintenance": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "weekdays",
+              "start",
+              "minutes"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/definitions/alertGate"
+              },
+              "weekdays": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "sun",
+                    "mon",
+                    "tue",
+                    "wed",
+                    "thu",
+                    "fri",
+                    "sat"
+                  ]
+                }
+              },
+              "start": {
+                "type": "string",
+                "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+              },
+              "minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1440
+              },
+              "scope": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "pattern": "^[^\\x00\\r\\n\\t]+$"
+                }
+              }
+            }
+          }
+        },
+        "mute": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "item",
+              "until",
+              "reason"
+            ],
+            "properties": {
+              "item": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[^\\x00\\r\\n\\t]+$"
+              },
+              "until": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            }
+          }
         }
       }
     },
@@ -277,6 +568,25 @@
             "enabled": {
               "type": "boolean"
             },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
             "intervalSeconds": {
               "type": "integer",
               "minimum": 1,
@@ -361,6 +671,25 @@
             "enabled": {
               "type": "boolean"
             },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
             "intervalSeconds": {
               "type": "integer",
               "minimum": 1,
@@ -422,6 +751,25 @@
             "enabled": {
               "type": "boolean"
             },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
             "intervalSeconds": {
               "type": "integer",
               "minimum": 1,
@@ -472,6 +820,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -549,6 +916,25 @@
             "enabled": {
               "type": "boolean"
             },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
             "intervalSeconds": {
               "type": "integer",
               "minimum": 1,
@@ -609,6 +995,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -677,6 +1082,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -751,6 +1175,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -844,6 +1287,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -941,6 +1403,25 @@
             "enabled": {
               "type": "boolean"
             },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
             "intervalSeconds": {
               "type": "integer",
               "minimum": 1,
@@ -996,6 +1477,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -1098,6 +1598,25 @@
             "enabled": {
               "type": "boolean"
             },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
             "intervalSeconds": {
               "type": "integer",
               "minimum": 1,
@@ -1129,7 +1648,10 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["match", "maxAgeSeconds"],
+                "required": [
+                  "match",
+                  "maxAgeSeconds"
+                ],
                 "properties": {
                   "match": {
                     "type": "string",
@@ -1168,6 +1690,25 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
             },
             "intervalSeconds": {
               "type": "integer",
@@ -1256,6 +1797,18 @@
             "type": "object"
           }
         },
+        "uiIngressFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "publicIngressFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
         "dns": {
           "type": "object",
           "properties": {
@@ -1296,7 +1849,37 @@
             "type": "object"
           }
         }
-      }
+      },
+      "additionalProperties": false
+    }
+  },
+  "definitions": {
+    "secretKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "pattern": "^[-._A-Za-z0-9]+$"
+    },
+    "alertGate": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "alertPolicy": {
+      "enum": [
+        "ingress",
+        "fast",
+        "service",
+        "access",
+        "hosts",
+        "cluster",
+        "certificates",
+        "backups",
+        "cronjobs",
+        "quick",
+        "domain",
+        "upstream"
+      ]
     }
   }
 }

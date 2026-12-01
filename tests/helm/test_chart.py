@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -55,7 +56,47 @@ def check_config(config):
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as f:
         json.dump(config, f)
         f.flush()
-        subprocess.run([str(ROOT / "dist/argus"), "serve", "-config", f.name, "-check-config"], check=True, capture_output=True)
+        result = subprocess.run([str(ROOT / "dist/argus"), "serve", "-config", f.name, "-check-config"], text=True, capture_output=True)
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+
+
+def pod_of(docs):
+    return kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
+
+
+def check_container_config(image):
+    docs = render(values=FULL_CONFIG)
+    pod = pod_of(docs)
+    container = pod["containers"][0]
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    config_maps = {cm["metadata"]["name"]: cm["data"] for cm in kind(docs, "ConfigMap")}
+    args = ["docker", "run", "--rm", "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges"]
+    with tempfile.TemporaryDirectory() as tmp:
+        for mount in container["volumeMounts"]:
+            volume = volumes[mount["name"]]
+            destination = mount["mountPath"]
+            if "persistentVolumeClaim" in volume:
+                uid, gid = (pod["securityContext"][key] for key in ("runAsUser", "runAsGroup"))
+                args.extend(["--tmpfs", f"{destination}:rw,uid={uid},gid={gid},mode=0770"])
+                continue
+            if "projected" in volume:
+                # Kubelet supplies the API projection, which -check-config does not use.
+                continue
+            directory = Path(tmp) / volume["name"]
+            directory.mkdir(mode=0o755)
+            if "configMap" in volume:
+                data = config_maps[volume["configMap"]["name"]]
+            else:
+                data = {item["path"]: f"chart-validation-{volume['name']}-{item['path']}\n"
+                        for item in volume["secret"]["items"]}
+            for path, content in data.items():
+                file = directory / path
+                file.write_text(content)
+                file.chmod(0o444)
+            args.extend(["--mount", f"type=bind,source={directory},target={destination},readonly"])
+        subprocess.run([*args, image, *container["args"], "-check-config"], check=True)
 
 
 def rules(docs):
@@ -178,11 +219,14 @@ class ChartTests(unittest.TestCase):
         config = config_of(docs)
         self.assertEqual(config["checks"], {})
         self.assertEqual(config["state"], {"namespace": "argus", "name": "argus-state"})
-        self.assertNotIn("store", config)
+        for section in ("store", "alerting", "uiAddress", "publicAddress", "accessControl"):
+            self.assertNotIn(section, config)
         self.assertFalse(kind(docs, "PersistentVolumeClaim"))
-        pod = kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
+        self.assertEqual([s["metadata"]["name"] for s in kind(docs, "Service")], ["argus"])
+        pod = pod_of(docs)
         self.assertNotIn("tolerations", pod)
-        self.assertNotIn("/data", [m["mountPath"] for m in pod["containers"][0]["volumeMounts"]])
+        self.assertEqual({port["name"] for port in pod["containers"][0]["ports"]}, {"api", "metrics"})
+        self.assertEqual({v["name"] for v in pod["volumes"]}, {"kubernetes-api-access", "config", "api-auth", "tls"})
         self.assertEqual(config["tls"], {"certFile": "/var/run/argus-tls/tls.crt", "keyFile": "/var/run/argus-tls/tls.key"})
         check_config(config)
 
@@ -206,6 +250,20 @@ class ChartTests(unittest.TestCase):
         for key, value in values["config"].items():
             self.assertEqual(config[key], value)
         self.assertEqual(config["store"], {k: v for k, v in values["store"].items() if k != "enabled"})
+        self.assertEqual(config["uiAddress"], ":8080")
+        self.assertEqual(config["publicAddress"], ":8081")
+        self.assertEqual(config["alerting"], {
+            **values["alerting"],
+            "telegram": {
+                "botTokenFile": "/etc/argus/telegram/token",
+                "chatIDFile": "/etc/argus/telegram/chat_id",
+            },
+        })
+        self.assertEqual(config["accessControl"], {"tokens": [
+            {"name": "operator", "file": "/var/run/argus-consumers/operator/token"},
+            {"name": "sdash", "file": "/var/run/argus-consumers/sdash/token"},
+        ]})
+        self.assertEqual(config["tokenFile"], "/var/run/argus-auth/token")
         for name, section in values["checks"].items():
             expected = {k: v for k, v in section.items() if k != "enabled"}
             if name == "hosts":
@@ -213,6 +271,91 @@ class ChartTests(unittest.TestCase):
             if name == "pbs":
                 expected.update(tokenFile="/var/run/argus-pbs/token", caFile="/config/pbs-ca.pem")
             self.assertEqual(config["checks"][name], expected, name)
+
+    def test_status_listeners_get_separate_services_and_ingress(self):
+        docs = render(values=FULL_CONFIG)
+        values = yaml.safe_load(FULL_CONFIG.read_text())
+        services = {s["metadata"]["name"]: s["spec"] for s in kind(docs, "Service")}
+        self.assertEqual(set(services), {"argus", "argus-ui", "argus-public"})
+        container = pod_of(docs)["containers"][0]
+        ports = {port["name"]: port["containerPort"] for port in container["ports"]}
+        ingress = kind(docs, "NetworkPolicy")[0]["spec"]["ingress"]
+        self.assertEqual({p["port"] for rule in ingress for p in rule["ports"]}, {8443, 8080, 8081})
+        for listener, port in (("ui", 8080), ("public", 8081)):
+            self.assertEqual(ports[listener], port)
+            self.assertEqual(services[f"argus-{listener}"]["ports"], [
+                {"name": "http", "port": port, "targetPort": listener, "protocol": "TCP"},
+            ])
+            self.assertEqual(services[f"argus-{listener}"]["selector"], services["argus"]["selector"])
+            self.assertIn({
+                "from": values["networkPolicy"][f"{listener}IngressFrom"],
+                "ports": [{"port": port, "protocol": "TCP"}],
+            }, ingress)
+        for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+            self.assertEqual(container[probe]["httpGet"], {"path": "/healthz", "port": "ui", "scheme": "HTTP"})
+
+        values["ui"]["enabled"] = False
+        values["networkPolicy"]["publicIngressFrom"] = []
+        docs = render_values(values)
+        self.assertNotIn("uiAddress", config_of(docs))
+        self.assertEqual({s["metadata"]["name"] for s in kind(docs, "Service")}, {"argus", "argus-public"})
+        ingress = kind(docs, "NetworkPolicy")[0]["spec"]["ingress"]
+        self.assertEqual(ingress, [{"from": values["networkPolicy"]["ingressFrom"], "ports": [{"port": 8443, "protocol": "TCP"}]}])
+        self.assertEqual(pod_of(docs)["containers"][0]["readinessProbe"]["httpGet"]["port"], "api")
+
+    def test_alerting_and_consumer_secret_mounts(self):
+        docs = render(values=FULL_CONFIG)
+        config = config_of(docs)
+        pod = pod_of(docs)
+        volumes = {volume["name"]: volume for volume in pod["volumes"]}
+        mounts = {mount["name"]: mount for mount in pod["containers"][0]["volumeMounts"]}
+        paths = [
+            ("api-auth", "chart-validation-only", "token", config["tokenFile"]),
+            ("api-auth-operator", "argus-operator", "operator-token", config["accessControl"]["tokens"][0]["file"]),
+            ("api-auth-sdash", "argus-sdash", "sdash-token", config["accessControl"]["tokens"][1]["file"]),
+            ("telegram", "argus", "telegram_bot_token", config["alerting"]["telegram"]["botTokenFile"]),
+            ("telegram", "argus", "telegram_chat_id", config["alerting"]["telegram"]["chatIDFile"]),
+        ]
+        for name, secret, key, path in paths:
+            mount, source = mounts[name], volumes[name]["secret"]
+            self.assertTrue(mount["readOnly"])
+            self.assertNotIn("subPath", mount)
+            self.assertEqual(source["secretName"], secret)
+            self.assertEqual(source["defaultMode"], 0o440)
+            self.assertIn({"key": key, "path": Path(path).name}, source["items"])
+            self.assertEqual(Path(mount["mountPath"]), Path(path).parent)
+
+    def test_explicit_default_replaces_the_legacy_secret(self):
+        values = {
+            "accessControl": {"tokens": [{"name": "default", "existingSecret": "new-default", "secretKey": "bearer"}]},
+            "tls": {"existingSecret": "test-tls"},
+        }
+        for legacy in ("", "old-default"):
+            with self.subTest(legacy=legacy):
+                values["accessControl"]["existingSecret"] = legacy
+                docs = render_values(values)
+                secret_volumes = {v["name"]: v["secret"] for v in pod_of(docs)["volumes"] if "secret" in v}
+                self.assertNotIn("api-auth", secret_volumes)
+                self.assertEqual(secret_volumes["api-auth-default"]["secretName"], "new-default")
+                self.assertTrue(secret_volumes["api-auth-default"]["optional"])
+                config = config_of(docs)
+                self.assertEqual(config["accessControl"]["tokens"], [
+                    {"name": "default", "file": "/var/run/argus-consumers/default/token"},
+                ])
+                check_config(config)
+
+    def test_status_config_changes_roll_the_pod(self):
+        def checksum(docs):
+            return kind(docs, "Deployment")[0]["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
+
+        initial = checksum(render(values=FULL_CONFIG))
+        for override in ("ui.enabled=false", "public.enabled=false", "alerting.maintenance=[]",
+                         "alerting.source=another-cluster", "accessControl.tokens=[]"):
+            with self.subTest(override=override):
+                self.assertNotEqual(checksum(render("--set-json" if override.endswith("=[]") else "--set",
+                                                    override, values=FULL_CONFIG)), initial)
+        config = config_of(render("--set-json", "alerting.maintenance=[]", values=FULL_CONFIG))
+        self.assertEqual(config["alerting"]["maintenance"], [])
 
     def test_rbac_matches_the_design(self):
         docs = render(values=ALL_CHECKS)
@@ -482,6 +625,25 @@ class ChartTests(unittest.TestCase):
                          "store.persistence.accessModes[0]=RWOP", "store.path=/data/../db", "store.retentionDays=367"):
             self.assertNotEqual(run("-f", str(DEFAULTS), "--set", override).returncode, 0, override)
 
+    def test_status_values_are_validated(self):
+        for setting, override, message in (
+            ("--set", "public.enabled=true", "public.enabled requires store.enabled"),
+            ("--set", "ui.port=8082", "port"),
+            ("--set", "alerting.mode=quiet", "mode"),
+            ("--set", "alerting.telegram.chatIDKey=chat_id", "existingSecret"),
+            ("--set", "alerting.policies.fast.dimensions.collection.minFailures=0", "minFailures"),
+            ("--set", "alerting.policies.fast.notifyLevel=page", "notifyLevel"),
+            ("--set", "checks.doh.alertUnit=group", "alertUnit"),
+            ("--set", "networkPolicy.uiIngressFrom=gatehouse", "uiIngressFrom"),
+            ("--set-json", 'accessControl.tokens=[{"name":"other","existingSecret":"bearer","secretKey":"token"}]', "name"),
+            ("--set-json", 'accessControl.tokens=[{"name":"operator","existingSecret":"one","secretKey":"token"},'
+             '{"name":"operator","existingSecret":"two","secretKey":"token"}]', "duplicate name operator"),
+        ):
+            with self.subTest(override=override):
+                result = run("-f", str(DEFAULTS), setting, override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
     def test_cluster_rbac_names_are_collision_resistant(self):
         first = kind(render(release="c", namespace="a-b", values=ALL_CHECKS), "ClusterRole")[0]
         second = kind(render(release="b-c", namespace="a", values=ALL_CHECKS), "ClusterRole")[0]
@@ -506,4 +668,7 @@ class ChartTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--container-config":
+        check_container_config(sys.argv[2])
+    else:
+        unittest.main()

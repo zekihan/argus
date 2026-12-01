@@ -7,11 +7,20 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-# Must identify an existing Secret holding the API bearer token; the chart
-# does not issue credentials. Every route except /healthz requires it.
+# Supply the legacy default bearer token or a named default under tokens.
 accessControl:
   existingSecret: ""
   secretKey: token
+  tokens: []
+
+# Optional plain HTTP listeners, each with its own Service and ingress peers.
+ui:
+  enabled: false
+public:
+  enabled: false
+
+# An empty map leaves alerting disabled. Set mode to shadow before paging.
+alerting: {}
 
 # Argus serves TLS itself and re-reads the certificate when it is renewed.
 tls:
@@ -178,6 +187,9 @@ networkPolicy:
   apiPorts: [443, 6443]
   # NetworkPolicy peers allowed to reach the API (for example the Gatus pod).
   ingressFrom: []
+  # Empty peer lists leave the respective listener isolated by this policy.
+  uiIngressFrom: []
+  publicIngressFrom: []
   dns:
     enabled: true
     peers:

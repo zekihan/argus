@@ -13,3 +13,21 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: api
       protocol: TCP
+{{- range $name, $port := include "argus.statusPorts" . | fromJson }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-%s" (include "argus.fullname" $ | trunc (sub 62 (len $name) | int) | trimSuffix "-") $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "argus.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "argus.selectorLabels" $ | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: {{ $name }}
+      protocol: TCP
+{{- end }}

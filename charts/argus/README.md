@@ -1,10 +1,10 @@
 # argus chart
 
 Installs `oci://ghcr.io/zekihan/charts/argus`: one Argus pod (`Recreate`, a
-single replica), its Service, ServiceAccount, RBAC rendered from the enabled
+single replica), its API Service, ServiceAccount, RBAC rendered from the enabled
 checks, an optional NetworkPolicy and cert-manager Certificate, the config
-ConfigMap, the legacy `argus-state` ledger ConfigMap and an optional SQLite
-volume.
+ConfigMap, the legacy `argus-state` ledger ConfigMap, and optional SQLite,
+alerting, status page and watchdog support.
 
 Every check is disabled by default and receives permissions only when enabled.
 `ci/default-values.yaml` shows the required values; `ci/all-checks-values.yaml`
@@ -33,7 +33,8 @@ networkPolicy:
 | values | default / behaviour |
 | --- | --- |
 | `image.repository`, `tag`, `digest` | GHCR; tag defaults to appVersion; digest takes precedence |
-| `accessControl.existingSecret`, `secretKey` | required; the bearer token required on every route except `/healthz`, re-read on every request |
+| `accessControl.existingSecret`, `secretKey` | legacy source of the `default` API bearer token; the key defaults to `token` |
+| `accessControl.tokens` | extra API bearer tokens as `{name, existingSecret, secretKey}`; names are `default`, `operator` and `sdash`. An explicit `default` takes precedence over the legacy source. |
 | `tls.enabled`, `existingSecret` | native TLS on 8443 from a Secret with `tls.crt`/`tls.key`, re-read when it changes |
 | `tls.certificate.create`, `issuerRef`, `dnsNames` | optional cert-manager Certificate `<fullname>-tls`; DNS names default to the Service names |
 | `ssh.existingSecret`, `secretKey`, `knownHosts` | the hosts check's private key and reviewed known_hosts; required only with `checks.hosts` |
@@ -48,11 +49,20 @@ networkPolicy:
 | `store.persistence.storageClassName` | unset to use the cluster default; `""` selects storage without a class |
 | `store.persistence.existingClaim` | unset; name an existing writable claim in the release namespace to skip PVC creation |
 | `store.persistence.annotations`, `labels` | extra metadata for the generated PVC |
+| `alerting.mode`, `alerting.modes` | alerting is disabled by default; set `off`, `shadow` or `on` globally or override by scope glob |
+| `alerting.source`, `alerting.statusURL` | source label and status page link for notifications |
+| `alerting.weeklyTest`, `alerting.groupWaitSeconds` | weekly test at Monday 06:00 UTC and a 30-second group wait by default |
+| `alerting.policies`, `alerting.maintenance`, `alerting.mute` | tune built-in policies and their dimensions, schedule UTC maintenance, or mute item globs through an RFC3339 timestamp; `maintenance: []` disables the default Sunday window |
+| `alerting.telegram.existingSecret`, `botTokenKey`, `chatIDKey` | optional Secret with credentials; keys default to `token` and `chat_id` |
+| `ui.enabled` | false; serve the private status page and `/healthz` on `<fullname>-ui:8080`; pod probes use this listener when enabled |
+| `public.enabled` | false; serve `/watchdog` on `<fullname>-public:8081`; requires `store.enabled` |
 | `config.*` | global poll interval, sample lifetime, request and collection timeouts |
 | `config.metricsAddress` | `:9090`, the internal Prometheus listener (`/metrics`); empty disables it; never routed through the ingress |
 | `checks.<name>.enabled` | false; every other key is the check's configuration section |
+| `checks.<name>.alert`, `alertUnit`, `dependsOn`, `gate` | built-in policy, `collection` or `item` alert unit, dependency gate names, and the gate provided by this check |
 | `serviceAccount.*`, `rbac.create` | dedicated account; RBAC from enabled checks |
 | `networkPolicy.*` | ingress TCP 8443 from `ingressFrom`; egress to `apiPeers`, DNS, and TCP to each host (IPv4 addresses are derived, others need `sshPeers`) |
+| `networkPolicy.uiIngressFrom`, `publicIngressFrom` | peers for TCP 8080 and 8081 when the respective listener is enabled; empty lists grant no access through this policy |
 | `podSecurityContext`, `securityContext` | non-root UID/GID 25120, RuntimeDefault seccomp, read-only root, no capabilities |
 
 ## RBAC
@@ -109,6 +119,34 @@ A bare `.data` rule would also freeze the config ConfigMap.
    `state.configMap.enabled: false`. Remove the Argo CD `ignoreDifferences`
    entry for the ledger in the same change. Confirm the change has reconciled
    before separately deleting the preserved ConfigMap.
+
+## Enable native alerting and status listeners
+
+1. [Enable SQLite and migrate the ledger](#enable-sqlite-and-migrate-the-ledger).
+2. Set `alerting.mode: shadow` and keep `alerting.modes.doh: shadow` during the
+   milestone 1 rollout. Apply policy overrides and any check-specific alert
+   fields. Shadow mode records the incident notifications Argus would send.
+3. Create the Argus Telegram bot, add it to the chat, and supply both credentials
+   in the existing `argus` Secret. Set `alerting.telegram.existingSecret: argus`
+   and the two key overrides if needed. The read-only mount allows credential
+   updates to take effect without restarting the pod. If NetworkPolicy is
+   enabled, allow Telegram HTTPS egress through `networkPolicy.extraEgress`.
+   Verify the notifier's chat check before publishing the watchdog.
+4. Enable `ui` and `public`. For release `argus` they create `argus-ui` and
+   `argus-public`. Admit Gatehouse to the UI Service through
+   `networkPolicy.uiIngressFrom` and the watchdog ingress through
+   `networkPolicy.publicIngressFrom`. Protect the unauthenticated UI with the
+   private mTLS route. Route public traffic to the watchdog Service.
+5. Add a separate Secret and token entry for each API consumer. Keep the legacy
+   default Secret or add an explicit `default` entry. Argus reads each token
+   file on every request. The `operator` token can read the SQLite ledger at
+   `/v1/store/ledger`.
+
+`ci/full-config-values.yaml` enables the complete setup in shadow mode with
+example Secret names, check inventory and ingress peers. `make chart-test` checks
+the rendered configuration with the local binary. `make container-test` uses
+Docker, Helm and Python with `tests/helm/requirements.txt` to validate the same
+render with the candidate image and fixture volume contents.
 
 ## Compatibility
 

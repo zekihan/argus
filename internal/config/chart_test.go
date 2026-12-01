@@ -73,6 +73,52 @@ func presentPaths(t reflect.Type, value any, prefix string, out map[string]bool)
 	}
 }
 
+type fullChartValues struct {
+	Config   map[string]any            `json:"config"`
+	Store    map[string]any            `json:"store"`
+	Checks   map[string]map[string]any `json:"checks"`
+	Alerting map[string]any            `json:"alerting"`
+	UI       struct {
+		Enabled bool `json:"enabled"`
+	} `json:"ui"`
+	Public struct {
+		Enabled bool `json:"enabled"`
+	} `json:"public"`
+	AccessControl struct {
+		Tokens []struct {
+			Name string `json:"name"`
+		} `json:"tokens"`
+	} `json:"accessControl"`
+}
+
+func (v fullChartValues) addStatusConfig(rendered map[string]any) {
+	if v.UI.Enabled {
+		rendered["uiAddress"] = ":8080"
+	}
+	if v.Public.Enabled {
+		rendered["publicAddress"] = ":8081"
+	}
+	if len(v.AccessControl.Tokens) > 0 {
+		tokens := make([]any, 0, len(v.AccessControl.Tokens))
+		for _, token := range v.AccessControl.Tokens {
+			tokens = append(tokens, map[string]any{
+				"name": token.Name,
+				"file": "/var/run/argus-consumers/" + token.Name + "/token",
+			})
+		}
+		rendered["accessControl"] = map[string]any{"tokens": tokens}
+	}
+	if len(v.Alerting) > 0 {
+		if _, ok := v.Alerting["telegram"]; ok {
+			v.Alerting["telegram"] = map[string]any{ //nolint:gosec // These are fixture mount paths.
+				"botTokenFile": "/etc/argus/telegram/token",
+				"chatIDFile":   "/etc/argus/telegram/chat_id",
+			}
+		}
+		rendered["alerting"] = v.Alerting
+	}
+}
+
 // An edge image must accept every configuration a released chart renders. The
 // released-chart check renders the chart's ci values, so the full-config ci
 // values must set every field the configuration has.
@@ -83,11 +129,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	}
 	// The file is JSON after its comment header.
 	data = data[bytes.IndexByte(data, '{'):]
-	var values struct {
-		Config map[string]any            `json:"config"`
-		Store  map[string]any            `json:"store"`
-		Checks map[string]map[string]any `json:"checks"`
-	}
+	var values fullChartValues
 	if err := json.Unmarshal(data, &values); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +141,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 		"keyFile":  "/var/run/argus-tls/tls.key",
 	}
 	rendered["state"] = map[string]any{"namespace": "argus", "name": "argus-state"}
+	values.addStatusConfig(rendered)
 	if values.Store["enabled"] != true {
 		t.Fatal("store is not enabled in the full-config values")
 	}
@@ -131,7 +174,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	presentPaths(reflect.TypeFor[Config](), rendered, "", present)
 	var missing []string
 	for path := range all {
-		if !present[path] && !pendingChartField(path, checks) {
+		if !present[path] && !pendingUpstreamsChartField(path, checks) {
 			missing = append(missing, path)
 		}
 	}
@@ -142,24 +185,6 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 			strings.Join(missing, ", "),
 		)
 	}
-}
-
-// Runtime-only fields have separate config tests pending chart support.
-func pendingChartField(path string, checks map[string]any) bool {
-	if path == ".uiAddress" || path == ".publicAddress" ||
-		path == ".accessControl" || strings.HasPrefix(path, ".accessControl.") {
-		return true
-	}
-	if path == ".alerting" || strings.HasPrefix(path, ".alerting.") ||
-		pendingUpstreamsChartField(path, checks) {
-		return true
-	}
-	parts := strings.Split(path, ".")
-	return len(parts) == 4 && parts[1] == "checks" && alertCheckField(parts[3])
-}
-
-func alertCheckField(name string) bool {
-	return name == "alert" || name == "alertUnit" || name == "dependsOn" || name == "gate"
 }
 
 // Upstreams has separate config tests pending chart support.
@@ -272,9 +297,6 @@ func matchPropertySchemas(
 	t.Helper()
 	for name, field := range want {
 		child, ok := properties[name].(map[string]any)
-		if !ok && strings.HasPrefix(path, ".checks.") && alertCheckField(name) {
-			continue
-		}
 		if !ok {
 			t.Errorf("%s.%s: configuration field missing from the chart schema", path, name)
 			continue

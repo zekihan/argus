@@ -35,6 +35,14 @@ spec:
         {{- toYaml $np.ingressFrom | nindent 8 }}
       ports:
         - {port: 8443, protocol: TCP}
+    {{- range $name, $port := include "argus.statusPorts" . | fromJson }}
+    {{- with get $np (printf "%sIngressFrom" $name) }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: {{ $port }}, protocol: TCP}
+    {{- end }}
+    {{- end }}
   egress:
     - to:
         {{- range $np.apiPeers }}
