@@ -1532,8 +1532,9 @@ retirement begins, rollback means redeploying Gatus from Git history.
        pgBackRest and Postgres inventories and the three `gatus` certificates in
        `checks.pki.expectedCertificates`. Otherwise Argus pages `inventory: missing`.
     5. Remove Gatus's grants:
-       - the `gatus-cluster-1` identity from `libs/mtls-policy` and the Gatehouse lists, and its
-         mtls-pki deliveries;
+       - the `gatus-cluster-1` identity from `libs/mtls-policy` first, then, once those
+         RoutePolicies have reconciled, from the Gatehouse host lists, and its mtls-pki
+         deliveries (*Rollout notes*, 5);
        - `oauth2:client:gatus-monitor` from all 16 Authelia rules that name it, 12 of them for
          hosts no Gatus check sends a bearer to, and its client. Argus is added only to the four
          machine-probe rules;
@@ -1909,3 +1910,27 @@ independent and overlapped on most points:
     fixed.
 20. Small specifications: refusal alerts per TLS version, the message time zone, private-chat
     health, the self-test's internal expectation, and `mode: off` → stated.
+
+**Rollout notes (2026-12-01)**, from milestone 1 steps 1–6 and milestone 2 steps 9–10:
+1. The UptimeRobot plan allows only HEAD monitors, so the `/watchdog` monitor judges by status
+   code, not by the `"status":"up"` keyword. `/watchdog` answers HEAD with the same verdict (200
+   or 503), and the route serves only that exact path.
+2. Milestone 2's shadow started before milestone 1's cutover, because the cutover waited for the
+   Telegram bot and the shadow day. Shadow sends nothing, so the order changes no page. The
+   built-in `internet` gate followed the global mode and would have paged from milestone 1's
+   cutover on; 0.7.1 lets an exact `modes` key name `internet` or `apiserver`, and the homelab
+   keeps `internet: shadow` until milestone 2's cutover.
+3. The homelab SOPS store (`sops-cluster-secret-store`, a webhook store) ignores
+   `remoteRef.property` and returns the whole document. A single field is projected with
+   `dataFrom.extract` and a `target.template` with `mergePolicy: Replace`.
+4. Argo CD's ApplicationSet restores a live `syncPolicy` change within a second. The watcher
+   drills paused auto-sync through `autoSync: false` in Git and restored it the same way.
+5. Adding `argus-cluster-1` to RoutePolicies before Gatehouse's host registry knew the identity
+   made Gatehouse reject 22 RoutePolicies with `InvalidMTLS`. For about eight minutes 24 mTLS
+   routes failed until Gatehouse was synced. A new identity reaches Gatehouse's registry first;
+   removing one reverses the order. Retirement step 14.5 removes `gatus-cluster-1` from the
+   RoutePolicies and `libs/mtls-policy` first and from Gatehouse's host lists after they have
+   reconciled.
+6. The step 4 drills passed on every path: Argus scaled to zero fired `/watchdog` (502/503),
+   UptimeRobot (3.5 min) and `ArgusAbsent` (6.8 min); an invalid chat ID fired `/watchdog` (36 s),
+   UptimeRobot (5 min) and `ArgusNotifierFailing` (12.6 min). All resolved after the fix.
