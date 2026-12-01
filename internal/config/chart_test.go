@@ -131,7 +131,7 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 	presentPaths(reflect.TypeFor[Config](), rendered, "", present)
 	var missing []string
 	for path := range all {
-		if !present[path] && !pendingUpstreamsChartField(path, checks) {
+		if !present[path] && !pendingChartField(path, checks) {
 			missing = append(missing, path)
 		}
 	}
@@ -142,6 +142,20 @@ func TestFullChartValuesSetEveryConfigField(t *testing.T) {
 			strings.Join(missing, ", "),
 		)
 	}
+}
+
+// Alerting and upstreams have separate config tests pending chart support.
+func pendingChartField(path string, checks map[string]any) bool {
+	if path == ".alerting" || strings.HasPrefix(path, ".alerting.") ||
+		pendingUpstreamsChartField(path, checks) {
+		return true
+	}
+	parts := strings.Split(path, ".")
+	return len(parts) == 4 && parts[1] == "checks" && alertCheckField(parts[3])
+}
+
+func alertCheckField(name string) bool {
+	return name == "alert" || name == "alertUnit" || name == "dependsOn" || name == "gate"
 }
 
 // Upstreams has separate config tests pending chart support.
@@ -254,6 +268,9 @@ func matchPropertySchemas(
 	t.Helper()
 	for name, field := range want {
 		child, ok := properties[name].(map[string]any)
+		if !ok && strings.HasPrefix(path, ".checks.") && alertCheckField(name) {
+			continue
+		}
 		if !ok {
 			t.Errorf("%s.%s: configuration field missing from the chart schema", path, name)
 			continue

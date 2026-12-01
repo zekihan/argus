@@ -15,6 +15,7 @@ import (
 
 	"github.com/zekihan/go-commons/metrics"
 
+	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/store"
@@ -76,20 +77,23 @@ type entry struct {
 	attemptedAt time.Time
 	failure     string
 	summaries   map[string]string
+	queued      chan struct{}
 }
 
 type Runner struct {
-	logger    *slog.Logger
-	version   string
-	api       HealthSource
-	apiMaxAge time.Duration
-	entries   []*entry
-	reg       *metrics.Registry
-	store     *store.Store
+	logger     *slog.Logger
+	version    string
+	api        HealthSource
+	apiMaxAge  time.Duration
+	entries    []*entry
+	reg        *metrics.Registry
+	store      *store.Store
+	sampleSink func(context.Context, store.Batch)
 
 	prober        Prober
 	probeInterval time.Duration
 	probeTimeout  time.Duration
+	probeQueued   chan struct{}
 }
 
 // New returns a runner. Api may be nil when no check talks to Kubernetes.
@@ -100,7 +104,11 @@ func New(logger *slog.Logger, version string, api HealthSource, apiMaxAge time.D
 // Add registers a check. Call before Run.
 func (r *Runner) Add(check Check, timing Timing) {
 	e := &entry{
-		check: check, timing: timing, described: check.Describe(), summaries: map[string]string{},
+		check:     check,
+		timing:    timing,
+		described: check.Describe(),
+		summaries: map[string]string{},
+		queued:    make(chan struct{}, 1),
 	}
 	if timers, ok := check.(interface{ FirstSeen() *FirstSeen }); ok {
 		e.firstSeen = timers.FirstSeen()
@@ -117,6 +125,49 @@ type Prober interface {
 // not depend on how often the checks poll.
 func (r *Runner) ProbeEvery(prober Prober, interval, timeout time.Duration) {
 	r.prober, r.probeInterval, r.probeTimeout = prober, interval, timeout
+	r.probeQueued = make(chan struct{}, 1)
+}
+
+func (r *Runner) SetSampleSink(sink func(context.Context, store.Batch)) { r.sampleSink = sink }
+
+// QueueNow coalesces immediate requests, including one follow-up to an
+// attempt that is already running.
+func (r *Runner) QueueNow(names ...string) {
+	for _, name := range names {
+		if name == config.APIServerGate {
+			requestRefresh(r.probeQueued)
+		}
+		for _, e := range r.entries {
+			if e.check.Name() == name {
+				requestRefresh(e.queued)
+			}
+		}
+	}
+}
+
+func requestRefresh(queued chan struct{}) {
+	select {
+	case queued <- struct{}{}:
+	default:
+	}
+}
+
+func pollCheck(ctx context.Context, interval time.Duration, queued <-chan struct{}, run func()) {
+	for ctx.Err() == nil {
+		select {
+		case <-queued:
+		default:
+		}
+		run()
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-queued:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
 }
 
 // Run polls every check on its own interval until ctx is canceled.
@@ -125,38 +176,12 @@ func (r *Runner) Run(ctx context.Context) {
 	wg.Go(func() { r.retireCollections(ctx) })
 	if r.prober != nil {
 		wg.Go(func() {
-			for {
-				probeCtx, cancel := context.WithTimeout(ctx, r.probeTimeout)
-				// The outcome is recorded by the client; Index reads it.
-				if err := r.prober.Probe(probeCtx); err != nil {
-					r.logger.DebugContext(probeCtx, "API probe failed")
-				}
-				cancel()
-				timer := time.NewTimer(r.probeInterval)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-			}
+			pollCheck(ctx, r.probeInterval, r.probeQueued, func() { r.probeAPI(ctx) })
 		})
 	}
 	for _, e := range r.entries {
 		wg.Go(func() {
-			for {
-				if ctx.Err() != nil {
-					return
-				}
-				r.refreshEntry(ctx, e)
-				timer := time.NewTimer(e.timing.Interval)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-			}
+			pollCheck(ctx, e.timing.Interval, e.queued, func() { r.refreshEntry(ctx, e) })
 		})
 	}
 	wg.Wait()
@@ -214,12 +239,12 @@ func (r *Runner) Index(now time.Time) (int, Index) {
 		}
 		e.mu.RUnlock()
 	}
-	results := map[string]string{"apiserver": r.apiserver(now), "sample_fresh": result.OK}
+	results := map[string]string{config.APIServerGate: r.apiserver(now), "sample_fresh": result.OK}
 	if len(stalled) > 0 {
 		sort.Strings(stalled)
 		results["sample_fresh"] = result.Reason("stale") + ": " + strings.Join(stalled, ", ")
 	}
-	order := []string{"apiserver", "sample_fresh"}
+	order := []string{config.APIServerGate, "sample_fresh"}
 	values := map[string]any{
 		"version":              r.version,
 		"checks":               names,
@@ -324,6 +349,28 @@ func (r *Runner) Envelopes(name string, now time.Time) []result.Envelope {
 		e.mu.RUnlock()
 	}
 	return out
+}
+
+func (r *Runner) probeAPI(ctx context.Context) {
+	start := time.Now()
+	probeCtx, cancel := context.WithTimeout(ctx, r.probeTimeout)
+	err := r.prober.Probe(probeCtx)
+	cancel()
+	end := time.Now()
+	status := r.apiserver(end)
+	if err != nil {
+		r.logger.DebugContext(ctx, "API probe failed")
+		status = kube.CodeOf(err)
+	}
+	if r.sampleSink == nil || ctx.Err() != nil {
+		return
+	}
+	dimensions := map[string]string{"api": status}
+	r.sampleSink(ctx, store.Batch{Producer: config.APIServerGate, Samples: []store.Sample{{
+		Collection: config.APIServerGate, StartedAt: start, EndedAt: end, ValidFor: r.apiMaxAge,
+		Dimensions: dimensions, Failures: failures(dimensions, result.OK, nil),
+		Healthy: result.Healthy(status),
+	}}})
 }
 
 func (r *Runner) refreshEntry(ctx context.Context, e *entry) {

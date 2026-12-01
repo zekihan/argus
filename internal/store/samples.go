@@ -18,6 +18,8 @@ type Sample struct {
 	EndedAt    time.Time
 	Healthy    bool
 	Failures   map[string]string
+	// Dimensions carries completed result codes for the alert evaluator and metrics.
+	Dimensions map[string]string
 	Latency    *time.Duration
 	// ValidFor bounds the time credited to this verdict before the next sample.
 	ValidFor time.Duration
@@ -31,6 +33,8 @@ type Batch struct {
 	// can be retired without affecting other producers.
 	Owner   string
 	Samples []Sample
+	// Summaries carries collection-level dimensions separately from item history.
+	Summaries []Sample
 	// Inventory is supplied for successfully collected routes only.
 	Inventory map[string][]string
 	Timers    *Timers

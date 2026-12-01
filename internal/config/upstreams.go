@@ -19,6 +19,7 @@ const (
 
 type Upstreams struct {
 	Schedule
+	AlertSettings
 
 	Enabled         bool            `json:"enabled,omitempty"`
 	GitHubTokenFile string          `json:"githubTokenFile,omitempty"`

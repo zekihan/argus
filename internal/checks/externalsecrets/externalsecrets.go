@@ -21,10 +21,10 @@ import (
 const dimensionReady = "ready"
 
 const (
-	ExternalSecretsRoute        = "externalsecrets"
-	ClusterExternalSecretsRoute = "clusterexternalsecrets"
-	SecretStoresRoute           = "secretstores"
-	ClusterSecretStoresRoute    = "clustersecretstores"
+	ExternalSecretsRoute        = config.ExternalSecretsRoute
+	ClusterExternalSecretsRoute = config.ClusterExternalSecretsRoute
+	SecretStoresRoute           = config.SecretStoresRoute
+	ClusterSecretStoresRoute    = config.ClusterSecretStoresRoute
 )
 
 // ready, synced and refresh are sync_monitor.py's ExternalSecret rules; store

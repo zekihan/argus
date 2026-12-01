@@ -68,6 +68,7 @@ type Cluster struct {
 
 type PGBackRest struct {
 	Schedule
+	AlertSettings
 
 	MaxAgeSeconds int       `json:"maxAgeSeconds,omitempty"`
 	Clusters      []Cluster `json:"clusters"`
@@ -75,6 +76,7 @@ type PGBackRest struct {
 
 type PVCs struct {
 	Schedule
+	AlertSettings
 
 	StorageClasses     []string         `json:"storageClasses"`
 	ExpectedNodes      []string         `json:"expectedNodes"`
@@ -86,12 +88,14 @@ type PVCs struct {
 
 type Postgres struct {
 	Schedule
+	AlertSettings
 
 	Clusters []NamespacedName `json:"clusters"`
 }
 
 type Longhorn struct {
 	Schedule
+	AlertSettings
 
 	Namespace                 string   `json:"namespace"`
 	ExpectedPVCs              []string `json:"expectedPVCs"`
@@ -113,12 +117,14 @@ func (c CronJob) Key() string { return c.Namespace + "/" + c.Name }
 
 type CronJobs struct {
 	Schedule
+	AlertSettings
 
 	Items []CronJob `json:"items"`
 }
 
 type Certificates struct {
 	Schedule
+	AlertSettings
 
 	Expected              []NamespacedName `json:"expected,omitempty"`
 	ExcludeIssuers        []string         `json:"excludeIssuers,omitempty"`
@@ -129,6 +135,7 @@ type Certificates struct {
 
 type PKI struct {
 	Schedule
+	AlertSettings
 
 	RootNamespace        string           `json:"rootNamespace,omitempty"`
 	RootName             string           `json:"rootName,omitempty"`
@@ -143,6 +150,7 @@ type PKI struct {
 
 type ExternalSecrets struct {
 	Schedule
+	AlertSettings
 
 	ExpectedExternalSecrets        []NamespacedName `json:"expectedExternalSecrets,omitempty"`
 	ExpectedClusterExternalSecrets []string         `json:"expectedClusterExternalSecrets,omitempty"`
@@ -153,6 +161,7 @@ type ExternalSecrets struct {
 
 type ArgoCD struct {
 	Schedule
+	AlertSettings
 
 	Namespace                 string   `json:"namespace"`
 	Expected                  []string `json:"expected,omitempty"`
@@ -176,6 +185,7 @@ type PBSMaxAgeOverride struct {
 // PBS is the Proxmox Backup Server backup-group check.
 type PBS struct {
 	Schedule
+	AlertSettings
 
 	URL             string              `json:"url"`
 	TokenFile       string              `json:"tokenFile"`
@@ -189,6 +199,7 @@ type PBS struct {
 
 type Nodes struct {
 	Schedule
+	AlertSettings
 
 	Expected                    []string `json:"expected"`
 	PersistSeconds              int      `json:"persistSeconds,omitempty"`
@@ -210,6 +221,7 @@ type Host struct {
 
 type Hosts struct {
 	Schedule
+	AlertSettings
 
 	User           string `json:"user,omitempty"`
 	PrivateKeyFile string `json:"privateKeyFile"`
@@ -223,6 +235,7 @@ var hostLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
 
 type DoH struct {
 	Schedule
+	AlertSettings
 
 	URL          string `json:"url"`
 	Name         string `json:"name"`
@@ -285,17 +298,18 @@ type Checks struct {
 }
 
 type Config struct {
-	ListenAddress            string `json:"listenAddress"`
-	MetricsAddress           string `json:"metricsAddress,omitempty"`
-	TokenFile                string `json:"tokenFile"`
-	TLS                      *TLS   `json:"tls,omitempty"`
-	State                    State  `json:"state"`
-	Store                    *Store `json:"store,omitempty"`
-	PollIntervalSeconds      int    `json:"pollIntervalSeconds"`
-	MaxSampleAgeSeconds      int    `json:"maxSampleAgeSeconds"`
-	RequestTimeoutSeconds    int    `json:"requestTimeoutSeconds"`
-	CollectionTimeoutSeconds int    `json:"collectionTimeoutSeconds"`
-	Checks                   Checks `json:"checks"`
+	ListenAddress            string    `json:"listenAddress"`
+	MetricsAddress           string    `json:"metricsAddress,omitempty"`
+	TokenFile                string    `json:"tokenFile"`
+	TLS                      *TLS      `json:"tls,omitempty"`
+	State                    State     `json:"state"`
+	Alerting                 *Alerting `json:"alerting,omitempty"`
+	Store                    *Store    `json:"store,omitempty"`
+	PollIntervalSeconds      int       `json:"pollIntervalSeconds"`
+	MaxSampleAgeSeconds      int       `json:"maxSampleAgeSeconds"`
+	RequestTimeoutSeconds    int       `json:"requestTimeoutSeconds"`
+	CollectionTimeoutSeconds int       `json:"collectionTimeoutSeconds"`
+	Checks                   Checks    `json:"checks"`
 }
 
 func Default() Config {
@@ -346,6 +360,9 @@ func Parse(data []byte) (Config, error) {
 
 // ApplyDefaults fills optional fields with their documented defaults.
 func (c *Config) ApplyDefaults() {
+	if c.Alerting != nil {
+		c.Alerting.applyDefaults()
+	}
 	if c.Store != nil {
 		c.Store.Path = orDefaultString(c.Store.Path, "/data/argus.db")
 		c.Store.RetentionDays = orDefault(c.Store.RetentionDays, 7)
@@ -566,6 +583,8 @@ func (c *Config) Timing(s Schedule) (int, int, int) {
 
 // EnabledCheck names an enabled check section and its schedule.
 type EnabledCheck struct {
+	AlertSettings
+
 	Name     string
 	Schedule Schedule
 	validate func() error
@@ -575,93 +594,97 @@ type EnabledCheck struct {
 func (c *Config) Enabled() []EnabledCheck {
 	k := c.Checks
 	var out []EnabledCheck
-	add := func(present bool, name string, s func() Schedule, v func() error) {
+	add := func(present bool, name string, s func() (Schedule, AlertSettings), v func() error) {
 		if present {
-			out = append(out, EnabledCheck{Name: name, Schedule: s(), validate: v})
+			schedule, alert := s()
+			out = append(
+				out,
+				EnabledCheck{Name: name, Schedule: schedule, AlertSettings: alert, validate: v},
+			)
 		}
 	}
 	add(
 		k.DoH != nil,
 		"doh",
-		func() Schedule { return k.DoH.Schedule },
+		func() (Schedule, AlertSettings) { return k.DoH.Schedule, k.DoH.AlertSettings },
 		func() error { return k.DoH.validate() },
 	)
 	add(
 		k.PVCs != nil,
 		"pvcs",
-		func() Schedule { return k.PVCs.Schedule },
+		func() (Schedule, AlertSettings) { return k.PVCs.Schedule, k.PVCs.AlertSettings },
 		func() error { return k.PVCs.validate() },
 	)
 	add(
 		k.Hosts != nil,
-		"hosts",
-		func() Schedule { return k.Hosts.Schedule },
+		policyHosts,
+		func() (Schedule, AlertSettings) { return k.Hosts.Schedule, k.Hosts.AlertSettings },
 		func() error { return k.Hosts.validate() },
 	)
 	add(
 		k.Nodes != nil,
 		"nodes",
-		func() Schedule { return k.Nodes.Schedule },
+		func() (Schedule, AlertSettings) { return k.Nodes.Schedule, k.Nodes.AlertSettings },
 		func() error { return k.Nodes.validate() },
 	)
 	add(
 		k.Postgres != nil,
 		"postgres",
-		func() Schedule { return k.Postgres.Schedule },
+		func() (Schedule, AlertSettings) { return k.Postgres.Schedule, k.Postgres.AlertSettings },
 		func() error { return k.Postgres.validate() },
 	)
 	add(
 		k.PGBackRest != nil,
 		"pgbackrest",
-		func() Schedule { return k.PGBackRest.Schedule },
+		func() (Schedule, AlertSettings) { return k.PGBackRest.Schedule, k.PGBackRest.AlertSettings },
 		func() error { return k.PGBackRest.validate() },
 	)
 	add(
 		k.Longhorn != nil,
 		"longhorn",
-		func() Schedule { return k.Longhorn.Schedule },
+		func() (Schedule, AlertSettings) { return k.Longhorn.Schedule, k.Longhorn.AlertSettings },
 		func() error { return k.Longhorn.validate() },
 	)
 	add(
 		k.CronJobs != nil,
 		"cronjobs",
-		func() Schedule { return k.CronJobs.Schedule },
+		func() (Schedule, AlertSettings) { return k.CronJobs.Schedule, k.CronJobs.AlertSettings },
 		func() error { return k.CronJobs.validate() },
 	)
 	add(
 		k.Certificates != nil,
 		"certificates",
-		func() Schedule { return k.Certificates.Schedule },
+		func() (Schedule, AlertSettings) { return k.Certificates.Schedule, k.Certificates.AlertSettings },
 		func() error { return k.Certificates.validate() },
 	)
 	add(
 		k.PKI != nil,
 		"pki",
-		func() Schedule { return k.PKI.Schedule },
+		func() (Schedule, AlertSettings) { return k.PKI.Schedule, k.PKI.AlertSettings },
 		func() error { return k.PKI.validate() },
 	)
 	add(
 		k.ExternalSecrets != nil,
 		"externalsecrets",
-		func() Schedule { return k.ExternalSecrets.Schedule },
+		func() (Schedule, AlertSettings) { return k.ExternalSecrets.Schedule, k.ExternalSecrets.AlertSettings },
 		func() error { return k.ExternalSecrets.validate() },
 	)
 	add(
 		k.ArgoCD != nil,
 		"argocd",
-		func() Schedule { return k.ArgoCD.Schedule },
+		func() (Schedule, AlertSettings) { return k.ArgoCD.Schedule, k.ArgoCD.AlertSettings },
 		func() error { return k.ArgoCD.validate() },
 	)
 	add(
 		k.PBS != nil,
 		"pbs",
-		func() Schedule { return k.PBS.Schedule },
+		func() (Schedule, AlertSettings) { return k.PBS.Schedule, k.PBS.AlertSettings },
 		func() error { return k.PBS.validate() },
 	)
 	add(
 		k.Upstreams != nil && k.Upstreams.Enabled,
-		"upstreams",
-		func() Schedule { return k.Upstreams.Schedule },
+		checkUpstreams,
+		func() (Schedule, AlertSettings) { return k.Upstreams.Schedule, k.Upstreams.AlertSettings },
 		func() error { return k.Upstreams.validate() },
 	)
 	return out
@@ -707,13 +730,13 @@ func (c *Config) validateChecks() error {
 		if err := check.validate(); err != nil {
 			return fmt.Errorf("checks.%s: %w", check.Name, err)
 		}
-		if check.Name == "hosts" {
+		if check.Name == policyHosts {
 			if err := validateHosts(c.Checks.Hosts, timeout); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return c.validateAlerting()
 }
 
 func absFile(path string) bool {

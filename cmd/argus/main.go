@@ -225,7 +225,8 @@ func serve(args []string, stdout io.Writer, logger *slog.Logger) error {
 		return err
 	}
 	var client *kube.Client
-	if checks.Kubernetes(cfg) || (cfg.Store != nil && cfg.Store.ImportLedgerFrom != nil) {
+	if checks.Kubernetes(cfg) || requiresAlertAPI(cfg) ||
+		(cfg.Store != nil && cfg.Store.ImportLedgerFrom != nil) {
 		if client, err = api.client(
 			time.Duration(cfg.RequestTimeoutSeconds) * time.Second,
 		); err != nil {
@@ -261,6 +262,10 @@ func serveConfigured(
 	if err != nil {
 		return err
 	}
+	alerts, err := buildAlerting(ctx, cfg, r, db, client != nil, logger, reg)
+	if err != nil {
+		return err
+	}
 	var certificates *server.Reloader
 	if cfg.TLS != nil {
 		if certificates, err = server.NewReloader(
@@ -284,6 +289,7 @@ func serveConfigured(
 		return err
 	}
 	if metricsSrv != nil {
+		metricsSrv.Handler = alerts.metricsHandler(metricsSrv.Handler)
 		go serveMetrics(metricsSrv, metricsListener, logger)
 	}
 	enabled := cfg.Enabled()
@@ -300,10 +306,11 @@ func serveConfigured(
 		slog.String("metrics", cfg.MetricsAddress),
 		slog.Bool("tls", cfg.TLS != nil),
 	)
+	runChecks := poll(r, cfg.Store, db, client, logger, reg)
 	err = server.Serve(
 		ctx,
 		listener,
-		poll(r, cfg.Store, db, client, logger, reg),
+		func(ctx context.Context) { alerts.run(ctx, runChecks) },
 		r,
 		cfg.TokenFile,
 		certificates,

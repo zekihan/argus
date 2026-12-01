@@ -67,6 +67,17 @@ func (s *Store) Prune(ctx context.Context, cutoff time.Time) error {
 			`DELETE FROM rollups WHERE hour < ?`,
 			cutoff.Truncate(time.Hour).UnixNano(),
 		)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM incidents WHERE active = 0 AND closed_at < ? AND id NOT IN (`+outboxReferences+`)`,
+			cutoff.UnixNano(),
+		); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM notifications WHERE at < ?`, cutoff.UnixNano())
 		return err
 	})
 }
@@ -79,7 +90,7 @@ func (s *Store) observeMetrics(ctx context.Context, reg *metrics.Registry) {
 		}
 	}
 	reg.Gauge("argus_store_size_bytes", nil).Set(float64(bytes))
-	for _, table := range [...]string{"samples", "rollups", "items", "ledger", "meta", "timers"} {
+	for _, table := range [...]string{"samples", "rollups", "items", "ledger", "meta", "timers", "incidents", "notifications", "outbox"} {
 		var count int64
 		// Table identifiers are fixed literals, never data or configuration.
 		if err := s.reader.QueryRowContext(ctx, "SELECT count(*) FROM "+table).
