@@ -131,6 +131,8 @@ func New(c config.Nodes, api Collector) *Check {
 	return &Check{config: c, api: api, seen: runner.NewFirstSeen()}
 }
 
+func (c *Check) FirstSeen() *runner.FirstSeen { return c.seen }
+
 func (c *Check) Name() string { return "nodes" }
 
 func (c *Check) Describe() []result.Collection {

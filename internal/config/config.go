@@ -43,6 +43,12 @@ type State struct {
 	Name      string `json:"name"`
 }
 
+type Store struct {
+	Path             string          `json:"path,omitempty"`
+	RetentionDays    int             `json:"retentionDays,omitempty"`
+	ImportLedgerFrom *NamespacedName `json:"importLedgerFrom,omitempty"`
+}
+
 type NamespacedName struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
@@ -283,6 +289,7 @@ type Config struct {
 	TokenFile                string `json:"tokenFile"`
 	TLS                      *TLS   `json:"tls,omitempty"`
 	State                    State  `json:"state"`
+	Store                    *Store `json:"store,omitempty"`
 	PollIntervalSeconds      int    `json:"pollIntervalSeconds"`
 	MaxSampleAgeSeconds      int    `json:"maxSampleAgeSeconds"`
 	RequestTimeoutSeconds    int    `json:"requestTimeoutSeconds"`
@@ -338,6 +345,10 @@ func Parse(data []byte) (Config, error) {
 
 // ApplyDefaults fills optional fields with their documented defaults.
 func (c *Config) ApplyDefaults() {
+	if c.Store != nil {
+		c.Store.Path = orDefaultString(c.Store.Path, "/data/argus.db")
+		c.Store.RetentionDays = orDefault(c.Store.RetentionDays, 7)
+	}
 	k := &c.Checks
 	if p := k.PVCs; p != nil {
 		p.UsedPercent = orDefault(p.UsedPercent, 80)
@@ -461,7 +472,25 @@ func (c *Config) Validate() error {
 	); err != nil {
 		return err
 	}
+	if c.Store != nil {
+		if err := c.Store.validate(); err != nil {
+			return err
+		}
+	}
 	return c.validateChecks()
+}
+
+func (s Store) validate() error {
+	if !absFile(s.Path) {
+		return errors.New("store.path must be an absolute file path")
+	}
+	if s.RetentionDays < 1 || s.RetentionDays > 366 {
+		return errors.New("store.retentionDays must be between 1 and 366")
+	}
+	if from := s.ImportLedgerFrom; from != nil && (!Name(from.Namespace) || !Object(from.Name)) {
+		return errors.New("store.importLedgerFrom must name a ConfigMap namespace and name")
+	}
+	return nil
 }
 
 // port validates a host:port address with a port between 1 and 65535.

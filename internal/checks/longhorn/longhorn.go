@@ -140,6 +140,8 @@ func New(c config.Longhorn, api Collector) *Check {
 	return &Check{config: c, api: api, seen: runner.NewFirstSeen()}
 }
 
+func (c *Check) FirstSeen() *runner.FirstSeen { return c.seen }
+
 func (c *Check) Name() string { return "longhorn" }
 
 func (c *Check) Describe() []result.Collection {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/zekihan/go-commons/metrics"
 
+	"github.com/zekihan/argus/internal/checks/pgbackrest"
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/runner"
@@ -21,6 +22,7 @@ type Deps struct {
 	Metrics *metrics.Registry
 	// ReadOnly checks never write: argus once evaluates against stored state.
 	ReadOnly bool
+	Ledger   pgbackrest.Persistence
 }
 
 // Built is one constructed check with its schedule.

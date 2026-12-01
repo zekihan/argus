@@ -82,6 +82,8 @@ func New(c config.ArgoCD, api Collector) *Check {
 	return &Check{config: c, api: api, seen: runner.NewFirstSeen()}
 }
 
+func (c *Check) FirstSeen() *runner.FirstSeen { return c.seen }
+
 func (c *Check) Name() string { return "argocd" }
 
 func (c *Check) Describe() []result.Collection {
