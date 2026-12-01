@@ -356,11 +356,10 @@ The token carries Argus's collector grants, which is why it is bound this tightl
 values as `checks.upstreams.catalog`, which the chart renders to JSON in its config ConfigMap; Argus
 parses no YAML. `scripts/ci/upstream_sources.py` and `tests/gitops/test_gitops_upstream_sources.py`,
 which read the catalog, move with it.
-- **GitHub** repositories are read in one GraphQL query per 100: `isArchived`, `nameWithOwner`,
+- **GitHub** repositories are read in batches of up to 25 per GraphQL query: `isArchived`, `nameWithOwner`,
   the default branch's head commit date (`defaultBranchRef.target.committedDate`) and
   `latestRelease.publishedAt`. None of these fields is a connection, so a query still costs one
-  rate-limit point: two requests per pass instead of 118 plus redirects. The rate budget stops
-  depending on catalog size or restarts.
+  rate-limit point, or five requests per pass for 118 repositories.
 - **Codeberg** uses Forgejo REST: the repository's `archived` field, its default branch's commit
   `timestamp`, and the newest release. That is three requests for the one repository.
 - Dimensions:
@@ -384,7 +383,14 @@ which read the catalog, move with it.
   other GraphQL error, and any 401, 403, 429 or 5xx, fails `collection` closed.
 - Entries marked `private: true` are never queried; the public-metadata token would get
   `NOT_FOUND` for them.
-- Interval 6 h. Exemptions keep `private: true`, a comment and an owner, as the catalog contract in
+- The collection runs every 6 h by default. Its HTTP requests have a separate 30 s timeout and
+  the whole pass has a 180 s timeout. The request timeout must be shorter than the collection
+  timeout, which must be shorter than the interval.
+- After a failed pass Argus retries in 10 minutes, doubling the delay up to the normal interval
+  on consecutive failures. A successful pass resets the delay. The next poll also waits until
+  any known GitHub rate-limit block expires. Failures log the source as `github` or `forgejo`;
+  an error from either source fails the whole pass.
+- Exemptions keep `private: true`, a comment and an owner, as the catalog contract in
   `tests/gitops/test_image_digest_contract.py` requires.
 - The fine-grained public-metadata token moves from the `gatus` SOPS document to Argus's. It
   expires 2027-11-11; rotate by 2027-10-28.
@@ -620,7 +626,7 @@ hour, since expiry is days away.
 | `domain` | RDAP | 1 h | 1 h | first success | 4 / 2 h |
 | `upstream` | upstream repositories | 6 h | first failure (`minFailures: 1`) | first success | first failure |
 | `upstream`, `stale` | stale repositories | 6 h | first failure, quiet | first success | none |
-| `upstream`, `collection` | GitHub or Codeberg unreachable, rate-limited or erroring | 6 h | second consecutive pass | first success | none |
+| `upstream`, `collection` | GitHub or Codeberg unreachable, rate-limited or erroring | 6 h, with failure backoff | 6 h of continuous failure, at least 2 failed passes | first success | none |
 | `service` | `pipeline` (CT 116 services and alerting path) | 1 min | 5 min | 3 min | none |
 
 "Collection" means the Argus collection's existing interval. Reminders are daily, except weekly
@@ -633,7 +639,7 @@ for `stale`.
                "dimensions": {"robustness": {"notify": "none"}}},
   "upstream": {"afterSeconds": 0, "minFailures": 1, "resolveAfterSeconds": 0, "notify": "page",
                "dimensions": {"stale": {"notify": "quiet", "reminderSeconds": 604800},
-                              "collection": {"minFailures": 2}}}
+                              "collection": {"minFailures": 2, "afterSeconds": 21600}}}
 }
 ```
 
@@ -1934,3 +1940,11 @@ independent and overlapped on most points:
 6. The step 4 drills passed on every path: Argus scaled to zero fired `/watchdog` (502/503),
    UptimeRobot (3.5 min) and `ArgusAbsent` (6.8 min); an invalid chat ID fired `/watchdog` (36 s),
    UptimeRobot (5 min) and `ArgusNotifierFailing` (12.6 min). All resolved after the fix.
+
+**Upstream collection shadow findings (0.7.1):** The 100-repository GitHub queries took
+9.9–11.5 s and sometimes returned 502. Batches of 25 took 3.4–3.8 s. A Codeberg branch request
+took 14.6 s, exceeding the shared 10 s request budget. Use smaller batches and separate
+upstream timeouts. The runner exposes an optional next-poll delay so upstreams can back off
+and honor GitHub rate limits on its existing serialized poll loop. The collection policy
+requires six hours of continuous failure and at least two failed passes so the shorter retry
+interval preserves the paging window.

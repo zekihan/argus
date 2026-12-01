@@ -34,8 +34,17 @@ type Check interface {
 	Collect(ctx context.Context, clock func() time.Time) ([]result.Collection, error)
 }
 
+// pollDelay lets a check customize the wait after an attempt. The runner calls
+// it under the same lock as Collect.
+type pollDelay interface {
+	NextPollDelay(interval time.Duration, now time.Time, err error) time.Duration
+}
+
 // FailureError is a collection failure with a fixed reason code.
-type FailureError struct{ Code string }
+type FailureError struct {
+	Code   string
+	Source string // Optional fixed source label for logs.
+}
 
 func (f *FailureError) Error() string { return "collection failed: " + f.Code }
 
@@ -163,14 +172,13 @@ func requestRefresh(queued chan struct{}) {
 	}
 }
 
-func pollCheck(ctx context.Context, interval time.Duration, queued <-chan struct{}, run func()) {
+func pollCheck(ctx context.Context, queued <-chan struct{}, run func() time.Duration) {
 	for ctx.Err() == nil {
 		select {
 		case <-queued:
 		default:
 		}
-		run()
-		timer := time.NewTimer(interval)
+		timer := time.NewTimer(run())
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -187,12 +195,15 @@ func (r *Runner) Run(ctx context.Context) {
 	wg.Go(func() { r.retireCollections(ctx) })
 	if r.prober != nil {
 		wg.Go(func() {
-			pollCheck(ctx, r.probeInterval, r.probeQueued, func() { r.probeAPI(ctx) })
+			pollCheck(ctx, r.probeQueued, func() time.Duration {
+				r.probeAPI(ctx)
+				return r.probeInterval
+			})
 		})
 	}
 	for _, e := range r.entries {
 		wg.Go(func() {
-			pollCheck(ctx, e.timing.Interval, e.queued, func() { r.refreshEntry(ctx, e) })
+			pollCheck(ctx, e.queued, func() time.Duration { return r.refreshEntry(ctx, e) })
 		})
 	}
 	wg.Wait()
@@ -413,7 +424,7 @@ func (r *Runner) probeAPI(ctx context.Context) {
 	}
 }
 
-func (r *Runner) refreshEntry(ctx context.Context, e *entry) {
+func (r *Runner) refreshEntry(ctx context.Context, e *entry) time.Duration {
 	e.refresh.Lock()
 	defer e.refresh.Unlock()
 	var attempt *timerAttempt
@@ -432,6 +443,10 @@ func (r *Runner) refreshEntry(ctx context.Context, e *entry) {
 		}
 	}
 	cancel()
+	delay := e.timing.Interval
+	if check, ok := e.check.(pollDelay); ok {
+		delay = check.NextPollDelay(delay, completedAt, err)
+	}
 	var timers *store.Timers
 	if attempt != nil {
 		timers = attempt.finish(err == nil)
@@ -444,14 +459,16 @@ func (r *Runner) refreshEntry(ctx context.Context, e *entry) {
 		e.mu.Unlock()
 		r.observeFailure(e.described)
 		r.record(ctx, e, previous, nil, startedAt, completedAt, e.failure, nil)
-		// Only the fixed code is logged: errors may wrap response details.
-		r.logger.ErrorContext(
-			collectCtx,
-			"Collection failed",
+		// Only fixed codes and source labels are logged.
+		attrs := []slog.Attr{
 			slog.String("check", e.check.Name()),
 			slog.String("code", e.failure),
-		)
-		return
+		}
+		if failure, ok := errors.AsType[*FailureError](err); ok && failure.Source != "" {
+			attrs = append(attrs, slog.String("source", failure.Source))
+		}
+		r.logger.LogAttrs(collectCtx, slog.LevelError, "Collection failed", attrs...)
+		return delay
 	}
 	e.collections, e.sampledAt, e.failure = collections, startedAt, ""
 	e.mu.Unlock()
@@ -475,6 +492,7 @@ func (r *Runner) refreshEntry(ctx context.Context, e *entry) {
 		slog.Int("items", items),
 		slog.Int("unhealthy", unhealthy),
 	)
+	return delay
 }
 
 func httpStatus(healthy bool) int {

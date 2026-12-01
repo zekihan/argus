@@ -162,7 +162,7 @@ func builtinPolicies() map[string]Policy {
 	upstream.Failure.MinFailures = 1
 	upstream.Dimensions = map[string]DimensionOverride{
 		"stale":      {Notify: NotifyQuiet, ReminderSeconds: new(7 * 24 * 60 * 60)},
-		"collection": {MinFailures: new(2)},
+		"collection": {MinFailures: new(2), AfterSeconds: new(6 * 60 * 60)},
 	}
 	return map[string]Policy{
 		"ingress":          policy(3*time.Minute, 2*time.Minute),

@@ -177,6 +177,7 @@ checks:
     exclude: []
   upstreams:
     enabled: false
+    # requestTimeoutSeconds defaults to 30 and collectionTimeoutSeconds defaults to 180.
     catalog: []
 
 service:

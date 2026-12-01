@@ -517,6 +517,7 @@
     "upstreams": {
       "enabled": true,
       "intervalSeconds": 21600,
+      "requestTimeoutSeconds": 30,
       "collectionTimeoutSeconds": 45,
       "maxSampleAgeSeconds": 64800,
       "alert": "upstream",
