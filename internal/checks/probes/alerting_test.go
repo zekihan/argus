@@ -149,9 +149,20 @@ func TestIndependentLANPagingWithFrozenGatusInventory(t *testing.T) {
 		r := runner.New(logger, "", nil, 0)
 		policies := cfg.Alerting.ResolvedPolicies()
 		g := Register(cfg.Probes, policies, r, nil)
-		var timedOut atomic.Int64
-		fixtureWorkload(t, cfg.Probes, g.Items, &timedOut)
-		scheduler, err := probe.NewScheduler(g.Items, 0, nil, g.Publish)
+		var publicStarted, timedOut atomic.Int64
+		public := fixtureWorkload(t, cfg.Probes, g.Items, &publicStarted, &timedOut)
+		self := probe.SelfTest()
+		self.Probe = scaleResult(result.OK)
+		scheduler, err := probe.NewScheduler(
+			append(g.Items, self),
+			0,
+			nil,
+			func(ctx context.Context, sample probe.Sample) {
+				if sample.ItemID != probe.SelfTestID {
+					g.Publish(ctx, sample)
+				}
+			},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,6 +179,7 @@ func TestIndependentLANPagingWithFrozenGatusInventory(t *testing.T) {
 		bot := testBot{sent: make(chan telegram.Part, 16)}
 		e.StartDelivery(ctx, bot, "test")
 		var worker sync.WaitGroup
+		scheduler.QueueNow(public...)
 		worker.Go(func() { e.Run(ctx) })
 		worker.Go(func() { e.RunDelivery(ctx) })
 		worker.Go(func() {
@@ -176,16 +188,11 @@ func TestIndependentLANPagingWithFrozenGatusInventory(t *testing.T) {
 			}
 		})
 		defer func() { cancel(); worker.Wait() }()
+		assertReservedSampling(t, scheduler, &publicStarted, len(public))
 		budget := policies["ingress"].Failure.After + 2*probe.DefaultInterval + cfg.Alerting.GroupWait() + 10*time.Second
-		awaitLANPage(t, bot.sent, budget)
+		awaitLANPage(t, bot.sent, start.Add(budget))
 		if count := timedOut.Load(); count < 72 {
 			t.Fatalf("only %d public attempts timed out by delivery", count)
-		}
-		health := scheduler.Health()
-		for _, id := range []string{"probes/ingress/gatehouse", "probes/ingress/lan", "probes/dns/cluster-dns"} {
-			if time.Since(health.Items[id].LastCompleted) > time.Minute {
-				t.Fatalf("local gate %s missed its reserved sampling window", id)
-			}
 		}
 		t.Logf(
 			"%s paged in %s under public timeouts (budget %s)",
@@ -196,17 +203,51 @@ func TestIndependentLANPagingWithFrozenGatusInventory(t *testing.T) {
 	})
 }
 
-func awaitLANPage(t *testing.T, sent <-chan telegram.Part, budget time.Duration) {
+func assertReservedSampling(
+	t *testing.T,
+	scheduler *probe.Scheduler,
+	publicStarted *atomic.Int64,
+	queued int,
+) {
 	t.Helper()
-	deadline := time.After(budget)
+	synctest.Wait()
+	if started := publicStarted.Load(); started != probe.DefaultMaxConcurrent ||
+		started >= int64(queued) {
+		t.Fatalf("ordinary pool has %d starts for %d queued probes", started, queued)
+	}
+	ids := []string{
+		"probes/ingress/gatehouse",
+		"probes/ingress/lan",
+		"probes/dns/cluster-dns",
+		probe.SelfTestID,
+	}
+	requested := time.Now()
+	scheduler.QueueNow(ids...)
+	<-time.After(time.Second)
+	synctest.Wait()
+	health := scheduler.Health()
+	for _, id := range ids {
+		completed := health.Items[id].LastCompleted
+		if completed.Before(requested) || completed.Sub(requested) > time.Second {
+			t.Errorf("%s missed its one-second sampling window with a full ordinary queue", id)
+		}
+	}
+	if started := publicStarted.Load(); started != probe.DefaultMaxConcurrent {
+		t.Fatalf("ordinary queue did not stay saturated: %d public probes started", started)
+	}
+}
+
+func awaitLANPage(t *testing.T, sent <-chan telegram.Part, deadline time.Time) {
+	t.Helper()
+	timeout := time.After(time.Until(deadline))
 	for {
 		select {
 		case part := <-sent:
 			if strings.Contains(part.Text, lanProbe) {
 				return
 			}
-		case <-deadline:
-			t.Fatalf("%s missed its %s delivery budget", lanProbe, budget)
+		case <-timeout:
+			t.Fatalf("%s missed its delivery deadline", lanProbe)
 		}
 	}
 }
@@ -250,9 +291,14 @@ func scaleGroups(t *testing.T) []groupFixture {
 	return out
 }
 
-func fixtureWorkload(t *testing.T, cfg *config.Probes, items []probe.Item, timedOut *atomic.Int64) {
+func fixtureWorkload(
+	t *testing.T,
+	cfg *config.Probes,
+	items []probe.Item,
+	publicStarted, timedOut *atomic.Int64,
+) []string {
 	t.Helper()
-	public := map[string]bool{config.InternetGate: true}
+	public := make(map[string]bool)
 	for _, group := range cfg.Groups() {
 		for _, item := range group.Items {
 			public[group.Route()+"/"+item.Name] = slices.Contains(
@@ -264,20 +310,29 @@ func fixtureWorkload(t *testing.T, cfg *config.Probes, items []probe.Item, timed
 	if len(items) != 111 {
 		t.Fatalf("expected 110 generated probes and the internet gate, got %d", len(items))
 	}
+	var publicIDs []string
 	for i, item := range items {
 		switch {
 		case item.ID == lanProbe:
 			items[i].Probe = scaleResult("refused")
 		case public[item.ID]:
+			publicIDs = append(publicIDs, item.ID)
 			items[i].Probe = func(ctx context.Context, _ probe.Attempt) map[string]string {
+				publicStarted.Add(1)
 				<-ctx.Done()
 				timedOut.Add(1)
+				return map[string]string{connectDimension: "timeout"}
+			}
+		case item.ID == config.InternetGate:
+			items[i].Probe = func(ctx context.Context, _ probe.Attempt) map[string]string {
+				<-ctx.Done()
 				return map[string]string{connectDimension: "timeout"}
 			}
 		default:
 			items[i].Probe = scaleResult(result.OK)
 		}
 	}
+	return publicIDs
 }
 
 func scaleResult(code string) probe.Probe {
