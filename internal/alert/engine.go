@@ -359,7 +359,8 @@ func (e *Engine) restoreIncident(ctx context.Context, row store.Incident) error 
 		return nil
 	}
 	incident.Mode = c.mode
-	if incident.State != closed {
+	incident.fresh = incident.State == closed
+	if !incident.fresh {
 		c.subject(incident.Item).current = &incident
 		if incident.Reason == flappingReason && e.gates[c.Gate] != nil {
 			e.gates[c.Gate].flap = &incident

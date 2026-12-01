@@ -322,7 +322,7 @@ func TestGateAndItemModesAreIndependent(t *testing.T) {
 	s := gatedScenario(t)
 	s.specs[1].Gate, s.specs[1].DependsOn = "", nil
 	s.specs[1].Route, s.specs[1].Producer = "probes/lan", "probes/lan"
-	s.cfg.Modes = map[string]string{"probes/*": config.ModeShadow, testGate: config.ModeOff}
+	s.cfg.Modes = map[string]string{"probes/*": config.ModeShadow, "*": config.ModeOff}
 	s.start()
 	for minute := range 4 {
 		s.at(minute)
@@ -494,5 +494,43 @@ func TestMuteExcludesItemsButKeepsCollectionActive(t *testing.T) {
 	m := s.expect(kindFiring)
 	if !slices.Equal(m.i.Items, []string{"a", "b"}) {
 		t.Fatal(m.i.Items)
+	}
+}
+
+func TestMissingExpectedItemWithHealthyCollectionFailsClosed(t *testing.T) {
+	spec := collection(testCheck, 0, 0, 1)
+	spec.Unit = config.UnitItem
+	s := newScenario(t, spec)
+	missing := sample(testCheck, testItem, s.now, s.now, collectionDimension)
+	missing.Failures[collectionDimension] = "missing"
+	s.e.Observe(t.Context(), store.Batch{
+		Summaries: []store.Sample{sample(testCheck, "", s.now, s.now)},
+		Samples:   []store.Sample{missing},
+	})
+	if m := s.expect(kindFiring); m.i.Item != testItem || m.i.Reason != "missing" {
+		t.Fatal(m.i)
+	}
+}
+
+func TestClosedShadowIncidentResolvesAfterRestart(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.cfg.Mode = config.ModeShadow
+	s.cfg.GroupWaitSeconds = new(30)
+	s.persist()
+	s.sample(testCheck, testDim)
+	s.tick()
+	s.now = s.now.Add(30 * time.Second)
+	s.tick()
+	s.at(1)
+	s.sample(testCheck)
+	s.tick()
+	s.at(2)
+	s.start()
+	s.tick()
+	s.now = s.now.Add(30 * time.Second)
+	s.tick()
+	rows, err := s.db.Notifications(t.Context(), 0, 10)
+	if err != nil || len(rows) != 2 || rows[1].Kind != kindResolved {
+		t.Fatal(rows, err)
 	}
 }

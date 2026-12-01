@@ -207,6 +207,9 @@ func (a *Alerting) GroupWait() time.Duration {
 func (a *Alerting) EffectiveMode(scope, check string) string {
 	patterns := slices.Sorted(maps.Keys(a.Modes))
 	for _, name := range []string{scope, check} {
+		if name == "" {
+			continue
+		}
 		if mode := a.Modes[name]; mode != "" {
 			return mode
 		}

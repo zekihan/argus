@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/store"
 )
 
@@ -136,7 +137,7 @@ func (e *Engine) observeCollection(ctx context.Context, c *collectionState, b *b
 	}
 	for _, item := range slices.Sorted(maps.Keys(b.items)) {
 		sample := b.items[item]
-		if item != "" && c.hasSummary {
+		if item != "" && c.collectionFailed {
 			// The failing summary gates these items and owns the collection
 			// dimension. Item incidents wait for independent item data.
 			if _, bad := sample.Failures[collectionDimension]; bad {
@@ -194,7 +195,7 @@ func (e *Engine) observeAggregate(ctx context.Context, c *collectionState, b *ba
 			continue
 		}
 		failed := b.items[item].Failures
-		if b.summary != nil {
+		if b.summary != nil && c.collectionFailed {
 			failed = maps.Clone(failed)
 			delete(failed, collectionDimension)
 		}
@@ -206,7 +207,7 @@ func (e *Engine) observeAggregate(ctx context.Context, c *collectionState, b *ba
 func sampleFailures(item string, failures map[string]string) []Failure {
 	out := make([]Failure, 0, len(failures))
 	for _, dimension := range slices.Sorted(maps.Keys(failures)) {
-		f := Failure{Dimension: dimension, Reason: failures[dimension]}
+		f := Failure{Dimension: dimension, Reason: result.ReasonCode(failures[dimension])}
 		if item != "" {
 			f.Items = []string{item}
 		}
