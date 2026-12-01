@@ -342,6 +342,31 @@ func TestGatedFiringRestartsWithinGroupWait(t *testing.T) {
 	}
 }
 
+func TestIndependentFiringRestartsWithinGroupWait(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.cfg.GroupWaitSeconds = new(30)
+	s.persist()
+	bot := newFakeBot(t)
+	s.delivery(bot.client, false)
+	s.sample(testCheck, testDim)
+	s.tick()
+	s.now = s.now.Add(20 * time.Second)
+	s.tick()
+	if len(s.storedOutbox()) != 0 {
+		t.Fatal("firing queued before group wait elapsed")
+	}
+	s.at(1)
+	s.start()
+	s.delivery(bot.client, false)
+	s.sample(testCheck, testDim)
+	s.tick()
+	s.now = s.now.Add(30 * time.Second)
+	s.tick()
+	if !s.sendOne() || !strings.Contains(bot.sent()[0].Text, testCheck) {
+		t.Fatal("pending firing lost on restart")
+	}
+}
+
 func TestRebuiltPromotionRetainsTitleAndUnknownSubjects(t *testing.T) {
 	spec := collection(testCheck, 0, 0, 1)
 	spec.Unit = config.UnitItem

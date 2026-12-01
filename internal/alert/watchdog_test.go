@@ -13,6 +13,24 @@ import (
 	"github.com/zekihan/argus/internal/store"
 )
 
+func TestLatestWeeklyBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		offset time.Duration
+		want   time.Time
+	}{
+		{-7 * time.Hour, monday.AddDate(0, 0, -7)},
+		{-time.Second, monday.AddDate(0, 0, -7)},
+		{0, monday},
+		{7*24*time.Hour - 6*time.Hour - time.Minute, monday},
+		{7*24*time.Hour + time.Nanosecond, monday.AddDate(0, 0, 7)},
+	} {
+		got := latestWeekly(monday.Add(test.offset), config.WeeklyTest{})
+		if !got.Equal(test.want) {
+			t.Fatal(test.offset, got, test.want)
+		}
+	}
+}
+
 func TestShadowTestNoticesRotateCredentialsAndCatchUp(t *testing.T) {
 	s := newScenario(t, collection(testCheck, 0, 0, 1))
 	s.cfg.Mode = config.ModeShadow

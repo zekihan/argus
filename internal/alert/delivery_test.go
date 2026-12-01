@@ -547,6 +547,32 @@ func TestOutboxNoticesStayBoundedDuringStoreFailure(t *testing.T) {
 	}
 }
 
+func TestUndeliveredFiringQueuesAfterMaintenance(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.cfg.GroupWaitSeconds = new(30)
+	s.cfg.Maintenance = []config.Maintenance{{
+		Name: "work", Weekdays: []string{"mon"}, Start: "06:00", Minutes: 10,
+	}}
+	s.persist()
+	s.delivery(newFakeBot(t).client, false)
+	s.at(1)
+	s.sample(testCheck, testDim)
+	s.tick()
+	s.at(2)
+	s.tick()
+	if len(s.storedOutbox()) != 0 {
+		t.Fatal("page queued inside maintenance")
+	}
+	s.at(10)
+	s.sample(testCheck, testDim)
+	s.tick()
+	s.now = s.now.Add(30 * time.Second)
+	s.tick()
+	if parts := s.storedOutbox(); len(parts) != 1 || parts[0].Kind != kindFiring {
+		t.Fatal(parts)
+	}
+}
+
 func TestOutboxReadFailureDegradesNotifierAndRecovers(t *testing.T) {
 	s := newScenario(t, collection(testCheck, 0, 0, 1))
 	s.persist()
