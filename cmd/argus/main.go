@@ -26,7 +26,9 @@ import (
 	"github.com/zekihan/argus/internal/runner"
 	"github.com/zekihan/argus/internal/server"
 	"github.com/zekihan/argus/internal/state"
+	"github.com/zekihan/argus/internal/status"
 	"github.com/zekihan/argus/internal/store"
+	"github.com/zekihan/argus/internal/ui"
 )
 
 var version = "dev"
@@ -200,7 +202,7 @@ func metricsListenerFor(
 func serveMetrics(srv *http.Server, listener net.Listener, logger *slog.Logger) {
 	if serr := srv.Serve(listener); serr != nil &&
 		!errors.Is(serr, http.ErrServerClosed) {
-		logger.Error("Metrics server failed", slog.String("error", serr.Error()))
+		logger.Error("Metrics server failed")
 	}
 }
 
@@ -282,6 +284,18 @@ func serveConfigured(
 		return err
 	}
 	defer func() { _ = listener.Close() }()
+	source := status.New(alerts.engine, db)
+	extra, err := bindStatusListeners(ctx, cfg, source, alerts)
+	if err != nil {
+		return err
+	}
+	defer closeEndpoints(extra)
+	endpoints := make([]server.Endpoint, 0, 1+len(extra))
+	endpoints = append(endpoints, server.Endpoint{
+		Listener: listener, Handler: server.Handler(r, cfg.APITokens(), source, reg),
+		Certificates: certificates,
+	})
+	endpoints = append(endpoints, extra...)
 	// Metrics ride a separate internal listener that is never routed through
 	// the public ingress. An empty metricsAddress disables them.
 	metricsListener, metricsSrv, err := metricsListenerFor(ctx, cfg, reg)
@@ -309,15 +323,41 @@ func serveConfigured(
 	runChecks := poll(r, cfg.Store, db, client, logger, reg)
 	err = server.Serve(
 		ctx,
-		listener,
 		func(ctx context.Context) { alerts.run(ctx, runChecks) },
-		r,
-		cfg.TokenFile,
-		certificates,
 		logger,
-		reg,
+		endpoints...,
 	)
 	return drainMetrics(ctx, metricsSrv, err)
+}
+
+func bindStatusListeners(
+	ctx context.Context, cfg config.Config, source *status.Source, alerts *alertRuntime,
+) ([]server.Endpoint, error) {
+	var endpoints []server.Endpoint
+	for _, route := range []struct {
+		name, address string
+		handler       http.Handler
+	}{
+		{"ui", cfg.UIAddress, ui.Handler{Source: source}},
+		{"public", cfg.PublicAddress, ui.Watchdog(alerts.Watchdog)},
+	} {
+		if route.address == "" {
+			continue
+		}
+		listener, err := listenOn(ctx, route.address)
+		if err != nil {
+			closeEndpoints(endpoints)
+			return nil, fmt.Errorf("cannot bind %s listener", route.name)
+		}
+		endpoints = append(endpoints, server.Endpoint{Listener: listener, Handler: route.handler})
+	}
+	return endpoints, nil
+}
+
+func closeEndpoints(endpoints []server.Endpoint) {
+	for _, endpoint := range endpoints {
+		_ = endpoint.Listener.Close()
+	}
 }
 
 // drainMetrics gracefully shuts down the metrics listener and joins errors.

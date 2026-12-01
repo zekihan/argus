@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/zekihan/go-commons/metrics"
+
+	"github.com/zekihan/argus/internal/config"
 )
 
 func scrape(t *testing.T, reg *metrics.Registry) string {
@@ -38,7 +40,12 @@ func get(t *testing.T, handler http.Handler, path, token string) *httptest.Respo
 
 func TestHandlerRecordsRequestsByRouteFamily(t *testing.T) {
 	reg := metrics.New()
-	handler := Handler(fakeRoutes{}, writeToken(t, testToken), reg)
+	handler := Handler(
+		fakeRoutes{},
+		testTokens(config.DefaultConsumer, writeToken(t, testToken)),
+		nil,
+		reg,
+	)
 
 	if recorder := get(t, handler, "/healthz", ""); recorder.Code != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", recorder.Code)
@@ -60,11 +67,11 @@ func TestHandlerRecordsRequestsByRouteFamily(t *testing.T) {
 
 	body := scrape(t, reg)
 	for _, want := range []string{
-		`http_requests_total{method="GET",route="/healthz",status="200"} 1`,
-		`http_requests_total{method="GET",route="/v1/checks",status="200"} 1`,
-		`http_requests_total{method="GET",route="/v1/collection",status="503"} 1`,
-		`http_requests_total{method="GET",route="unknown",status="404"} 1`,
-		`http_request_duration_seconds_bucket{method="GET",route="/healthz",status="200"`,
+		`http_requests_total{consumer="unauthenticated",method="GET",route="/healthz",status="200"} 1`,
+		`http_requests_total{consumer="default",method="GET",route="/v1/checks",status="200"} 1`,
+		`http_requests_total{consumer="default",method="GET",route="/v1/collection",status="503"} 1`,
+		`http_requests_total{consumer="default",method="GET",route="unknown",status="404"} 1`,
+		`http_request_duration_seconds_bucket{consumer="unauthenticated",method="GET",route="/healthz",status="200"`,
 		"go_goroutines",
 	} {
 		if !strings.Contains(body, want) {
@@ -74,7 +81,12 @@ func TestHandlerRecordsRequestsByRouteFamily(t *testing.T) {
 }
 
 func TestHandlerWithoutRegistryServesUnchanged(t *testing.T) {
-	handler := Handler(fakeRoutes{}, writeToken(t, testToken), nil)
+	handler := Handler(
+		fakeRoutes{},
+		testTokens(config.DefaultConsumer, writeToken(t, testToken)),
+		nil,
+		nil,
+	)
 	if recorder := get(t, handler, "/healthz", ""); recorder.Code != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", recorder.Code)
 	}

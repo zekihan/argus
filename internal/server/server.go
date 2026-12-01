@@ -4,19 +4,17 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"log/slog"
-	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/zekihan/go-commons/metrics"
 
+	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/runner"
+	"github.com/zekihan/argus/internal/status"
 )
 
 // healthzPath is the unauthenticated health route.
@@ -36,7 +34,7 @@ type Routes interface {
 	Index(now time.Time) (int, runner.Index)
 }
 
-func write(w http.ResponseWriter, r *http.Request, code int, payload any) {
+func write(w http.ResponseWriter, r *http.Request, code int, payload any) int {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		code = http.StatusServiceUnavailable
@@ -45,81 +43,107 @@ func write(w http.ResponseWriter, r *http.Request, code int, payload any) {
 	w.WriteHeader(code)
 	if r.Method != http.MethodHead {
 		if _, err := w.Write(append(body, '\n')); err != nil {
-			return
+			return code
 		}
 	}
+	return code
 }
 
-// Handler serves the versioned HTTP/JSON API. When reg is not nil, requests
-// are counted and timed by method, route family and status.
-func Handler(routes Routes, tokenFile string, reg *metrics.Registry) http.Handler {
-	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// Handler serves the versioned HTTP/JSON API.
+func Handler(
+	routes Routes, tokens []config.AccessToken, source *status.Source, reg *metrics.Registry,
+) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// Authenticate before routing so unknown paths reveal nothing.
+		consumer, code := "unauthenticated", http.StatusOK
 		if r.URL.Path != healthzPath {
-			if code := authorize(r, tokenFile); code != http.StatusOK {
-				if code == http.StatusUnauthorized {
-					w.Header().Set("WWW-Authenticate", `Bearer realm="argus"`)
-				}
-				write(w, r, code, map[string]string{reasonKey: "access denied"})
-				return
+			consumer, code = authorize(r, tokens)
+		}
+		var payload any
+		switch {
+		case code != http.StatusOK:
+			if code == http.StatusUnauthorized {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="argus"`)
 			}
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			payload = map[string]string{reasonKey: "access denied"}
+		case r.URL.Path == ledgerPath && consumer != config.OperatorConsumer:
+			code, payload = http.StatusForbidden, map[string]string{reasonKey: "access denied"}
+		case r.Method != http.MethodGet && r.Method != http.MethodHead:
 			w.Header().Set("Allow", "GET, HEAD")
-			write(
-				w,
-				r,
-				http.StatusMethodNotAllowed,
-				map[string]string{reasonKey: "method not allowed"},
-			)
-			return
-		}
-		now := time.Now()
-		switch path := r.URL.Path; {
-		case path == healthzPath:
-			write(w, r, http.StatusOK, map[string]bool{"healthy": true})
-		case path == "/v1/checks":
-			code, index := routes.Index(now)
-			write(w, r, code, index)
-		case path == ledgerPath:
-			serveLedger(w, r, routes)
-		case strings.HasPrefix(path, "/v1/") && len(path) > len("/v1/") && !strings.HasSuffix(path, "/"):
-			code, payload := routes.Lookup(strings.TrimPrefix(path, "/v1/"), now)
-			write(w, r, code, payload)
+			code, payload = http.StatusMethodNotAllowed, map[string]string{
+				reasonKey: "method not allowed",
+			}
 		default:
-			write(w, r, http.StatusNotFound, map[string]string{reasonKey: "unknown route"})
+			code, payload = lookup(r, routes, source, start)
 		}
-	})
-	if reg == nil {
-		return inner
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reg.Middleware(inner).ServeHTTP(w, metrics.WithRoute(r, apiRoute(r.URL.Path)))
+		code = write(w, r, code, payload)
+		if reg != nil {
+			recordRequest(reg, r, consumer, code, time.Since(start))
+		}
 	})
 }
 
-func serveLedger(w http.ResponseWriter, r *http.Request, routes Routes) {
-	// This route will require the operator identity when consumer tokens ship.
+func lookup(r *http.Request, routes Routes, source *status.Source, now time.Time) (int, any) {
+	switch path := r.URL.Path; {
+	case path == healthzPath:
+		return http.StatusOK, map[string]bool{"healthy": true}
+	case path == "/v1/checks":
+		return routes.Index(now)
+	case path == ledgerPath:
+		return ledger(r, routes)
+	case source != nil && path == "/v1/summary":
+		return http.StatusOK, source.Snapshot(r.Context(), now).Summary
+	case source != nil && path == "/v1/incidents":
+		return incidents(r, source, now)
+	case source != nil && strings.HasPrefix(path, "/v1/history/"):
+		return history(r, source, now)
+	case strings.HasPrefix(path, "/v1/") && len(path) > len("/v1/") && !strings.HasSuffix(path, "/"):
+		return routes.Lookup(strings.TrimPrefix(path, "/v1/"), now)
+	default:
+		return http.StatusNotFound, map[string]string{reasonKey: "unknown route"}
+	}
+}
+
+func recordRequest(
+	reg *metrics.Registry,
+	r *http.Request,
+	consumer string,
+	code int,
+	elapsed time.Duration,
+) {
+	method := r.Method
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+	default:
+		method = "other"
+	}
+	labels := metrics.Labels{
+		"method":   method,
+		"route":    apiRoute(r.URL.Path),
+		"status":   strconv.Itoa(code),
+		"consumer": consumer,
+	}
+	reg.Counter("http_requests_total", labels).Inc()
+	reg.Histogram("http_request_duration_seconds", labels).Observe(elapsed.Seconds())
+}
+
+func ledger(r *http.Request, routes Routes) (int, any) {
 	if source, ok := routes.(ledgerRoute); ok {
 		payload, present, err := source.LedgerSnapshot(r.Context())
 		if present {
 			if err != nil {
-				write(
-					w,
-					r,
-					http.StatusServiceUnavailable,
-					map[string]string{reasonKey: "ledger_unavailable"},
-				)
-				return
+				return http.StatusServiceUnavailable, map[string]string{
+					reasonKey: "ledger_unavailable",
+				}
 			}
-			write(w, r, http.StatusOK, payload)
-			return
+			return http.StatusOK, payload
 		}
 	}
-	write(w, r, http.StatusNotFound, map[string]string{reasonKey: "unknown route"})
+	return http.StatusNotFound, map[string]string{reasonKey: "unknown route"}
 }
 
 // apiRoute names the route family of a request for metrics: exact routes by
@@ -129,100 +153,13 @@ func apiRoute(path string) string {
 	switch {
 	case path == healthzPath:
 		return healthzPath
-	case path == "/v1/checks":
-		return "/v1/checks"
-	case path == ledgerPath:
-		return ledgerPath
+	case path == "/v1/checks", path == ledgerPath, path == "/v1/summary", path == "/v1/incidents":
+		return path
+	case strings.HasPrefix(path, "/v1/history/"):
+		return "/v1/history"
 	case strings.HasPrefix(path, "/v1/"):
 		return "/v1/collection"
 	default:
 		return "unknown"
 	}
-}
-
-// Serve runs the poller and the HTTP server, and drains both on cancellation.
-// With certificates it serves TLS only, re-reading the files as they change.
-// A non-nil reg counts and times API requests by method, route and status.
-func Serve(
-	ctx context.Context,
-	listener net.Listener,
-	run func(context.Context),
-	routes Routes,
-	tokenFile string,
-	certificates *Reloader,
-	logger *slog.Logger,
-	reg *metrics.Registry,
-) error {
-	return serve(ctx, listener, run, routes, tokenFile, certificates, logger, reg, 15*time.Second)
-}
-
-func serve(
-	ctx context.Context,
-	listener net.Listener,
-	run func(context.Context),
-	routes Routes,
-	tokenFile string,
-	certificates *Reloader,
-	logger *slog.Logger,
-	reg *metrics.Registry,
-	shutdownTimeout time.Duration,
-) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	server := &http.Server{
-		Handler: Handler(
-			routes,
-			tokenFile,
-			reg,
-		),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       30 * time.Second,
-		MaxHeaderBytes:    16 * 1024,
-		// TLS handshake failures from scanners are not actionable and may echo client data.
-		ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
-	}
-	if certificates != nil {
-		server.TLSConfig = &tls.Config{
-			MinVersion:     tls.VersionTLS12,
-			GetCertificate: certificates.GetCertificate,
-		}
-		listener = tls.NewListener(listener, server.TLSConfig)
-	}
-	pollDone := make(chan struct{})
-	go func() { defer close(pollDone); run(ctx) }()
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- server.Serve(listener) }()
-	var err error
-	select {
-	case <-ctx.Done():
-	case err = <-serveDone:
-	}
-	cancel()
-	drainCtx, drainCancel := context.WithTimeout(
-		context.Background(),
-		shutdownTimeout,
-	)
-	defer drainCancel()
-	if errors.Is(err, http.ErrServerClosed) {
-		err = nil
-	} else if err != nil {
-		// Never surface the network error text.
-		err = errors.New("HTTP server failed")
-	}
-	//nolint:contextcheck // Drain grace period must outlive the parent context.
-	if shutdownErr := server.Shutdown(drainCtx); shutdownErr != nil {
-		_ = server.Close()
-		err = errors.Join(err, shutdownErr)
-	}
-	select {
-	case <-pollDone:
-	case <-drainCtx.Done():
-		err = errors.Join(err, fmt.Errorf("wait for polling goroutine: %w", drainCtx.Err()))
-	}
-	if logger != nil {
-		logger.InfoContext(ctx, "Server stopped")
-	}
-	return err
 }

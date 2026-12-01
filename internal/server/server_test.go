@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/runner"
 )
@@ -133,7 +134,7 @@ func assertCredentialFiles(
 
 func TestAuthorizationOnEveryRouteButHealthz(t *testing.T) {
 	path := writeToken(t, testToken+"\n")
-	handler := Handler(fakeRoutes{}, path, nil)
+	handler := Handler(fakeRoutes{}, testTokens(config.DefaultConsumer, path), nil, nil)
 	assertUnauthorized(t, handler)
 	request := func(route, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, route, nil)
@@ -178,7 +179,12 @@ func (unencodableRoutes) Lookup(string, time.Time) (int, any) {
 }
 
 func TestUnencodableResponseFailsClosed(t *testing.T) {
-	handler := Handler(unencodableRoutes{}, writeToken(t, testToken), nil)
+	handler := Handler(
+		unencodableRoutes{},
+		testTokens(config.DefaultConsumer, writeToken(t, testToken)),
+		nil,
+		nil,
+	)
 	for method, wantBody := range map[string]string{
 		http.MethodGet:  "{\"reason\":\"response_encoding_error\"}\n",
 		http.MethodHead: "",
@@ -318,8 +324,16 @@ func TestServesTLSAndFollowsCertificateRenewal(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
+	handler := Handler(
+		fakeRoutes{},
+		testTokens(config.DefaultConsumer, writeToken(t, testToken)),
+		nil,
+		nil,
+	)
 	go func() {
-		done <- Serve(ctx, listener, func(ctx context.Context) { <-ctx.Done() }, fakeRoutes{}, writeToken(t, testToken), reloader, nil, nil)
+		done <- Serve(ctx, func(ctx context.Context) { <-ctx.Done() }, nil, Endpoint{
+			Listener: listener, Handler: handler, Certificates: reloader,
+		})
 	}()
 	if name := servedName(t, listener.Addr().String()); name != "first" {
 		t.Fatal(name)
@@ -365,8 +379,10 @@ func TestServeBoundsWaitForBlockedPoller(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, listener, func(context.Context) { close(started); <-release }, fakeRoutes{}, "", nil,
-			slog.New(slog.DiscardHandler), nil, 50*time.Millisecond)
+		done <- serve(ctx, func(context.Context) { close(started); <-release },
+			slog.New(slog.DiscardHandler), 50*time.Millisecond, Endpoint{
+				Listener: listener, Handler: Handler(fakeRoutes{}, nil, nil, nil),
+			})
 	}()
 	select {
 	case <-started:
@@ -382,4 +398,8 @@ func TestServeBoundsWaitForBlockedPoller(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("serve did not return by its shutdown deadline")
 	}
+}
+
+func testTokens(name, file string) []config.AccessToken {
+	return []config.AccessToken{{Name: name, File: file}}
 }

@@ -298,18 +298,21 @@ type Checks struct {
 }
 
 type Config struct {
-	ListenAddress            string    `json:"listenAddress"`
-	MetricsAddress           string    `json:"metricsAddress,omitempty"`
-	TokenFile                string    `json:"tokenFile"`
-	TLS                      *TLS      `json:"tls,omitempty"`
-	State                    State     `json:"state"`
-	Alerting                 *Alerting `json:"alerting,omitempty"`
-	Store                    *Store    `json:"store,omitempty"`
-	PollIntervalSeconds      int       `json:"pollIntervalSeconds"`
-	MaxSampleAgeSeconds      int       `json:"maxSampleAgeSeconds"`
-	RequestTimeoutSeconds    int       `json:"requestTimeoutSeconds"`
-	CollectionTimeoutSeconds int       `json:"collectionTimeoutSeconds"`
-	Checks                   Checks    `json:"checks"`
+	ListenAddress            string         `json:"listenAddress"`
+	MetricsAddress           string         `json:"metricsAddress,omitempty"`
+	UIAddress                string         `json:"uiAddress,omitempty"`
+	PublicAddress            string         `json:"publicAddress,omitempty"`
+	AccessControl            *AccessControl `json:"accessControl,omitempty"`
+	TokenFile                string         `json:"tokenFile"`
+	TLS                      *TLS           `json:"tls,omitempty"`
+	State                    State          `json:"state"`
+	Alerting                 *Alerting      `json:"alerting,omitempty"`
+	Store                    *Store         `json:"store,omitempty"`
+	PollIntervalSeconds      int            `json:"pollIntervalSeconds"`
+	MaxSampleAgeSeconds      int            `json:"maxSampleAgeSeconds"`
+	RequestTimeoutSeconds    int            `json:"requestTimeoutSeconds"`
+	CollectionTimeoutSeconds int            `json:"collectionTimeoutSeconds"`
+	Checks                   Checks         `json:"checks"`
 }
 
 func Default() Config {
@@ -467,19 +470,11 @@ var HostDimensions = []string{
 }
 
 func (c *Config) Validate() error {
-	if !filepath.IsAbs(c.TokenFile) || filepath.Base(c.TokenFile) == "." {
-		return errors.New("tokenFile must be an absolute file path")
-	}
-	if err := port("listenAddress", c.ListenAddress); err != nil {
+	if err := c.validateListeners(); err != nil {
 		return err
 	}
-	if c.MetricsAddress != "" {
-		if err := port("metricsAddress", c.MetricsAddress); err != nil {
-			return err
-		}
-	}
-	if c.TLS != nil && (!absFile(c.TLS.CertFile) || !absFile(c.TLS.KeyFile)) {
-		return errors.New("tls.certFile and tls.keyFile must be absolute file paths")
+	if err := c.validateTokens(); err != nil {
+		return err
 	}
 	if !Name(c.State.Namespace) || !Object(c.State.Name) {
 		return errors.New("state must name a ConfigMap namespace and name")
