@@ -135,6 +135,12 @@ func (r *publicResolver) lookup(
 			next++
 			active++
 		case answer := <-answers:
+			// Stalled exchanges end with whatever their transport reports
+			// (EOF, a closed connection, a read timeout); once the lookup's
+			// own deadline has passed, every such ending is a timeout.
+			if !time.Now().Before(deadline) {
+				return nil, context.DeadlineExceeded
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
