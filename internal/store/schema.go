@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	schemaVersion = 1
+	schemaVersion = 2
 	schemaKey     = "schemaVersion"
 	minReaderKey  = "minReaderVersion"
 	importKey     = "ledgerImportCount"
@@ -47,6 +47,26 @@ var migrations = [...]string{
 	CREATE TABLE timers (
 		check_name TEXT PRIMARY KEY, observed_at INTEGER NOT NULL, conditions TEXT NOT NULL
 	);`,
+	`CREATE TABLE incidents (
+		id INTEGER PRIMARY KEY, collection TEXT NOT NULL, item TEXT NOT NULL,
+		closed_at INTEGER, active INTEGER NOT NULL, document TEXT NOT NULL
+	);
+	CREATE INDEX incidents_retention ON incidents (closed_at) WHERE active = 0;
+	CREATE INDEX incidents_active ON incidents (active, id);
+
+	CREATE TABLE notifications (
+		id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+		kind TEXT NOT NULL, outcome TEXT NOT NULL,
+		text TEXT NOT NULL, incident_ids TEXT NOT NULL
+	);
+	CREATE INDEX notifications_retention ON notifications (at);
+
+	CREATE TABLE outbox (
+		id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL,
+		kind TEXT NOT NULL, quiet INTEGER NOT NULL, text TEXT NOT NULL,
+		incident_ids TEXT NOT NULL, effects TEXT NOT NULL
+	);
+	CREATE INDEX outbox_order ON outbox (created_at, id);`,
 }
 
 func readVersion(ctx context.Context, db *sql.DB) (int, error) {
