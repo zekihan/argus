@@ -15,7 +15,6 @@ import (
 const (
 	defaultPageSize = 50
 	maxPageSize     = 100
-	singleton       = "-"
 )
 
 var errPage = errors.New("invalid_pagination")
@@ -68,30 +67,44 @@ func (p Page) NextQuery(next string) string {
 	return url.Values{"before": {next}, "limit": {strconv.Itoa(p.limit)}}.Encode()
 }
 
-// ItemPath escapes the collection and item independently because either can
-// contain slashes. Singleton collections have an empty item key in the store.
+// ItemPath escapes each segment and preserves the separators. A singleton uses
+// just the collection path. An empty return means Gatehouse cannot forward the path as-is.
 func ItemPath(key store.ItemKey) string {
-	item := key.Item
-	switch item {
-	case "":
-		item = singleton
-	case singleton:
-		return url.PathEscape(key.Collection) + "/%2D"
+	path := key.Collection
+	if key.Item != "" {
+		path += "/" + key.Item
 	}
-	return url.PathEscape(key.Collection) + "/" + url.PathEscape(item)
+	if key.Collection == "" || !validItemPath(path) {
+		return ""
+	}
+	segments := strings.Split(path, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
-func ParseItemPath(path string) (store.ItemKey, bool) {
-	collection, item, found := strings.Cut(path, "/")
-	if !found || collection == "" || item == "" || strings.HasSuffix(item, "/") {
+func (s *Source) ParseItemPath(escaped string) (store.ItemKey, bool) {
+	path, err := url.PathUnescape(escaped)
+	if err != nil || strings.Count(path, "/") != strings.Count(escaped, "/") ||
+		!validItemPath(path) {
 		return store.ItemKey{}, false
 	}
-	if item == singleton {
-		item = ""
+	return s.engine.ResolveItemPath(path)
+}
+
+func validItemPath(path string) bool {
+	if strings.ContainsAny(path, "\\%;?#") ||
+		strings.ContainsFunc(path, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return false
 	}
-	route, routeErr := url.PathUnescape(collection)
-	target, targetErr := url.PathUnescape(item)
-	return store.ItemKey{Collection: route, Item: target}, routeErr == nil && targetErr == nil
+	for segment := range strings.SplitSeq(path, "/") {
+		switch segment {
+		case "", ".", "..":
+			return false
+		}
+	}
+	return true
 }
 
 type History struct {

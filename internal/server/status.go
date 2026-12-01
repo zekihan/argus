@@ -10,7 +10,7 @@ import (
 
 func history(r *http.Request, source *status.Source, now time.Time) (int, any) {
 	path, _ := strings.CutPrefix(r.URL.EscapedPath(), "/v1/history/")
-	key, ok := status.ParseItemPath(path)
+	key, ok := source.ParseItemPath(path)
 	if !ok {
 		return http.StatusNotFound, map[string]string{reasonKey: "unknown item"}
 	}

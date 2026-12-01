@@ -5,12 +5,38 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/zekihan/argus/internal/alert"
 	"github.com/zekihan/argus/internal/store"
 )
+
+func TestItemPathEscapesSegments(t *testing.T) {
+	const collection = "longhorn/volumes"
+	for item, want := range map[string]string{
+		"":                collection,
+		"-":               collection + "/-",
+		"ns/a b":          collection + "/ns/a%20b",
+		"ns/a.b":          collection + "/ns/a.b",
+		"ns/../a":         "",
+		"ns/./a":          "",
+		"ns//a":           "",
+		"ns/a/":           "",
+		"ns/%2e":          "",
+		"ns/a?b":          "",
+		"ns/a#b":          "",
+		"ns/a;b":          "",
+		"ns/a\\b":         "",
+		"ns/a\x00\nb\x7f": "",
+	} {
+		got := ItemPath(store.ItemKey{Collection: collection, Item: item})
+		if got != want || strings.Contains(strings.ToLower(got), "%2f") {
+			t.Errorf("ItemPath(%q) = %q, want %q", item, got, want)
+		}
+	}
+}
 
 func openDB(t *testing.T) *store.Store {
 	t.Helper()

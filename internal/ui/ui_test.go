@@ -3,9 +3,11 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -142,15 +144,18 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 	}
 	addNotificationFixture(t, db, now, key)
 	handler := Handler{Source: status.New(engine, db)}
-	assertStatusPage(t, request(t, handler, "/"), key)
-	itemPage := request(t, handler, "/items/"+status.ItemPath(key)+"?limit=1")
-	if itemPage.Code != 200 || !strings.Contains(itemPage.Body.String(), "Older samples") ||
+	home := request(t, handler, "/")
+	assertStatusPage(t, home, key)
+	path := itemLink(t, home.Body.String(), key.Collection+"/"+key.Item)
+	itemPage := request(t, handler, path)
+	if itemPage.Code != http.StatusOK ||
 		!strings.Contains(
 			itemPage.Body.String(),
 			"no_backup",
 		) || strings.Contains(itemPage.Body.String(), hostile) {
 		t.Fatalf("item page: %d %s", itemPage.Code, itemPage.Body)
 	}
+	assertHistoryLinks(t, handler, home.Body.String())
 	incident := request(t, handler, "/?incident=42")
 	if incident.Code != 200 || !strings.Contains(incident.Body.String(), "Incident #42") ||
 		!strings.Contains(
@@ -158,6 +163,36 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 			"closed",
 		) || strings.Contains(incident.Body.String(), hostile) {
 		t.Fatalf("incident page: %d %s", incident.Code, incident.Body)
+	}
+}
+
+func itemLink(t *testing.T, body, name string) string {
+	t.Helper()
+	link := regexp.MustCompile(`href="(/items/[^"]+)">` + regexp.QuoteMeta(html.EscapeString(name)))
+	match := link.FindStringSubmatch(body)
+	if len(match) == 0 {
+		t.Fatalf("no link for %q", name)
+	}
+	return html.UnescapeString(match[1])
+}
+
+func assertHistoryLinks(t *testing.T, handler Handler, body string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(body), "%2f") {
+		t.Error("status page contains an encoded slash")
+	}
+	if path := itemLink(t, body, "gate"); path != "/items/gate" ||
+		request(t, handler, path).Code != http.StatusOK {
+		t.Errorf("singleton history link failed: %q", path)
+	}
+	for _, path := range []string{
+		"/items/unknown/a", "/items/longhorn/volumes", "/items/longhorn/volumes/missing",
+		"/items/gate/.", "/items/gate/%2e%2E", "/items/gate//x", "/items/gate/",
+		"/items/longhorn%2Fvolumes/missing",
+	} {
+		if got := request(t, handler, path); got.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", path, got.Code)
+		}
 	}
 }
 

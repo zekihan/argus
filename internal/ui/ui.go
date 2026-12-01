@@ -58,10 +58,13 @@ type itemPage struct {
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	commonHeaders(w)
 	path, itemRoute := strings.CutPrefix(r.URL.EscapedPath(), "/items/")
-	key, validItem := status.ParseItemPath(path)
+	var key store.ItemKey
+	var validItem bool
+	if itemRoute && h.Source != nil {
+		key, validItem = h.Source.ParseItemPath(path)
+	}
 	switch {
-	case r.URL.Path == "/", r.URL.Path == "/healthz", r.URL.Path == "/health",
-		itemRoute && validItem:
+	case r.URL.Path == "/", r.URL.Path == "/healthz", r.URL.Path == "/health", validItem:
 	default:
 		http.NotFound(w, r)
 		return

@@ -106,6 +106,7 @@ func TestHistoryPaginationCapsAndRetention(t *testing.T) {
 		ctx,
 		alert.Options{
 			Collections: []alert.Collection{
+				{Route: "longhorn", Items: []string{"volumes/ns/claim"}},
 				{Route: sample.Collection, Items: []string{sample.Item}},
 			},
 		},
@@ -115,12 +116,12 @@ func TestHistoryPaginationCapsAndRetention(t *testing.T) {
 	}
 	handler := Handler(fakeRoutes{}, testTokens(config.DefaultConsumer, writeToken(t, testToken)),
 		status.New(engine, db), nil)
-	path := "/v1/history/" + status.ItemPath(
-		store.ItemKey{Collection: sample.Collection, Item: sample.Item},
-	)
+	const path = "/v1/history/longhorn/volumes/ns/claim"
 	first := requestHistory(t, handler, path+"?limit=500")
-	if len(first.Samples) != 100 || first.NextBefore == "" {
-		t.Fatalf("first page has %d samples and cursor %q", len(first.Samples), first.NextBefore)
+	if first.Collection != sample.Collection || first.Item != sample.Item ||
+		len(first.Samples) != 100 || first.NextBefore == "" {
+		t.Fatalf("unexpected first page for %v, with %d samples and cursor %q",
+			first.ItemKey, len(first.Samples), first.NextBefore)
 	}
 	second := requestHistory(t, handler, path+"?limit=500&before="+first.NextBefore)
 	if len(second.Samples) != count-100 || second.NextBefore != "" ||

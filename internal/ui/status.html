@@ -22,6 +22,8 @@
 <body><main>
 {{end}}
 {{define "foot"}}</main></body></html>{{end}}
+{{define "item-name"}}{{.Collection}}{{if .Item}}/{{.Item}}{{end}}{{end}}
+{{define "item-link"}}{{with itemPath .ItemKey}}<a href="/items/{{.}}">{{template "item-name" $}}</a>{{else}}{{template "item-name" $}}{{end}}{{end}}
 {{define "incident-summary"}}
   <a href="/?incident={{.ID}}">#{{.ID}}</a>
   {{.Key.String}} · {{.State}} · {{utc .Started}}
@@ -40,7 +42,7 @@
 <ul>
 {{range .Maintenance}}<li>{{.Name}} · {{utc .StartsAt}} to {{utc .EndsAt}}</li>{{end}}
 {{range .Groups}}{{range .Items}}{{if or .BlockedBy .Muted}}
-<li><a href="/items/{{itemPath .ItemKey}}">{{.Collection}}{{if .Item}}/{{.Item}}{{end}}</a>
+<li>{{template "item-link" .}}
   {{with .BlockedBy}} · blocked by {{.}}{{end}}{{if .Muted}} · muted{{end}}</li>
 {{end}}{{end}}{{end}}
 </ul>
@@ -54,7 +56,7 @@
 <thead><tr><th scope="col">Item</th><th scope="col">Verdict</th><th scope="col">Failing dimensions</th>
 <th scope="col">Last 7 days</th><th scope="col">Availability</th><th scope="col">Last latency</th></tr></thead>
 <tbody>{{range .Items}}<tr>
-<th scope="row"><a href="/items/{{itemPath .ItemKey}}">{{.Collection}}{{if .Item}}/{{.Item}}{{end}}</a></th>
+<th scope="row">{{template "item-link" .}}</th>
 <td>{{if .Healthy}}Healthy{{else if .ObservedAt.IsZero}}Pending{{else}}Unhealthy{{end}}
   {{with .BlockedBy}}<br>blocked by {{.}}{{end}}{{if .Muted}}<br>muted{{end}}{{if .Maintenance}}<br>maintenance{{end}}
   {{if .IncidentID}}<br><a href="/?incident={{.IncidentID}}">{{.IncidentState}}</a>{{end}}</td>
@@ -80,7 +82,7 @@
 {{template "foot"}}{{end}}
 {{define "item"}}{{template "head"}}
 <p><a href="/">Argus status</a></p>
-<h1>{{.Collection}}{{if .Item}}/{{.Item}}{{end}}</h1>
+<h1>{{template "item-name" .}}</h1>
 <h2>Sample history · last 7 days</h2>
 {{if not .Available}}<p>Sample history is unavailable.</p>
 {{else if not .Samples}}<p>No samples in this period.</p>

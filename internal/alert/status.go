@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/zekihan/argus/internal/result"
@@ -99,6 +100,24 @@ func (e *Engine) HasItem(key store.ItemKey) bool {
 	c := e.collections[key.Collection]
 	return c != nil && key.Collection != SelfTestCollection && c.items[key.Item] != nil &&
 		(key.Item != "" || !c.hasSummary)
+}
+
+// ResolveItemPath splits a decoded path at the longest matching collection route.
+// The item may have been retired and exist only in the store.
+func (e *Engine) ResolveItemPath(path string) (store.ItemKey, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var key store.ItemKey
+	for route := range e.collections {
+		if route == SelfTestCollection || len(route) <= len(key.Collection) {
+			continue
+		}
+		suffix, found := strings.CutPrefix(path, route)
+		if found && (suffix == "" || strings.HasPrefix(suffix, "/")) {
+			key = store.ItemKey{Collection: route, Item: strings.TrimPrefix(suffix, "/")}
+		}
+	}
+	return key, key.Collection != ""
 }
 
 func (e *Engine) itemStatus(c *collectionState, name string, now time.Time) ItemStatus {
