@@ -25,18 +25,27 @@ and never echoes raw condition messages, API bodies or spec fields.
 
 ## API
 
-Every route except `/healthz` requires `Authorization: Bearer <token>`. Check routes respond 200
-when every result is healthy (`ok` or `n/a`) and 503 otherwise; `/healthz` always responds 200, and
-`/v1/checks` responds from its process results (`apiserver`, `sample_fresh`) alone, so an unhealthy
-collection listed there does not by itself make it 503.
+On the API listener, every route except `/healthz` requires `Authorization: Bearer <token>`.
+Check routes respond 200 when every result is healthy (`ok` or `n/a`) and 503 otherwise.
+`/healthz` always responds 200. The status code for `/v1/checks` depends only on its process
+results (`apiserver`, `sample_fresh`).
 
 | Route | Body |
 | --- | --- |
-| `/metrics` on `:9090` (`metricsAddress`, empty disables) | Prometheus exposition: `http_requests_total` and `http_request_duration_seconds` by method, route and status, `argus_collection_healthy` by collection, `argus_pbs_last_backup_timestamp_seconds` by datastore, backup type and backup id, plus Go runtime and process metrics; internal only, never through the ingress |
+| `/metrics` on `:9090` (`metricsAddress`, empty disables) | Internal Prometheus endpoint with `http_requests_total` and `http_request_duration_seconds` by method, route, status and `consumer`, `argus_collection_healthy` by collection, `argus_pbs_last_backup_timestamp_seconds` by datastore, backup type and backup id, plus Go runtime and process metrics |
 | `/v1/<collection>/<item>` | one item: `results` per dimension plus `collection`, raw `values` |
 | `/v1/<collection>` | per dimension `ok` or the failing items, plus `collection` and `inventory`; `items` gives each item's verdict |
 | `/v1/checks` | every route and its verdict; `results.apiserver` and `results.sample_fresh` describe the process |
+| `/v1/summary` | bounded per-item current health, failure reasons, seven-day uptime and coverage, latency and incident state |
+| `/v1/incidents` | open, closing and recently closed incidents, with suppression and delivery state |
+| `/v1/history/<collection>/<item>` | one item's samples within the last seven days, newest first |
+| `/v1/store/ledger` | a consistent pgBackRest ledger snapshot for `argus once -state`; requires the `operator` token |
 | `/healthz` | process liveness only, no authentication |
+
+History paths use literal slashes, for example `/v1/history/longhorn/volumes/immich/library`.
+For a singleton, use the collection alone, as in `/v1/history/longhorn/system`.
+Sample history and recently closed incidents accept `limit` (default 50, maximum 100) and
+`before` (the previous response's `nextBefore` cursor).
 
 "Persistent for" windows (a node cordoned or version-skewed for more than 2h, an Argo CD app
 OutOfSync for more than 15m or 7 days) are tracked in memory and restart with the pod: a window
@@ -54,6 +63,21 @@ Collections: `doh`, `pvcs`, `hosts`, `nodes`, `postgres`, `pgbackrest`, `longhor
             "backup":"backup_stale(last 1d7h, max 1d2h)","scheduled":"ok","snapshots":"ok"},
  "values":{"sizeBytes":53687091200,"replicasHealthy":2,"replicasDesired":2,"attached":true}}
 ```
+
+## Status listeners and API tokens
+
+- `uiAddress` enables a separate plain HTTP listener for the private status page, item history,
+  and the `/healthz` and `/health` liveness routes. Restrict access at the ingress because this
+  listener has no bearer authentication.
+- `publicAddress` enables a separate plain HTTP listener that serves only `/watchdog`. It requires
+  `store` and returns 200 when the watchdog is up or 503 when it is down.
+- Both settings take a `host:port` address and default to empty (disabled). Enabled listeners
+  sharing a port must bind to distinct, non-wildcard hosts.
+- `accessControl.tokens` is a list of `{"name":"operator","file":"/path/to/token"}` entries. The
+  allowed names are `default`, `operator`, and `sdash`. Names and absolute file paths must be
+  unique. An explicit `default` entry overrides the legacy `tokenFile` credential. The API uses the
+  token name as the request metrics' `consumer` label, and unauthenticated requests use
+  `unauthenticated`.
 
 ## Command line
 
