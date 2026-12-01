@@ -15,7 +15,10 @@ const (
 	outboxUnavailable = "outbox_unavailable"
 	chatEvery         = 5 * time.Minute
 	maxChatAge        = chatEvery + time.Minute
-	maxUndelivered    = 5 * time.Minute
+	// A transient chat check failure is tolerated while the last successful check is within
+	// this age, so a single missed check never takes the notifier down.
+	maxChatOKAge   = 2*chatEvery + time.Minute
+	maxUndelivered = 5 * time.Minute
 )
 
 type notifierHealth struct {
@@ -23,6 +26,7 @@ type notifierHealth struct {
 	last              telegram.Observation
 	credentials       telegram.Code
 	lastSuccess       time.Time
+	chatOK            time.Time
 	chatRejected      bool
 	outboxUnavailable bool
 }
@@ -103,7 +107,11 @@ func (e *Engine) checkChat(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if d.tests.fingerprint == fingerprint {
-		d.health.chat = telegram.Observation{At: e.now(), Outcome: outcome}
+		now := e.now()
+		d.health.chat = telegram.Observation{At: now, Outcome: outcome}
+		if outcome.Code == telegram.OK {
+			d.health.chatOK = now
+		}
 	}
 }
 
@@ -149,6 +157,7 @@ func (e *Engine) notifierStatus(now time.Time) NotifierStatus {
 }
 
 func (h *notifierHealth) chatResult(now time.Time) string {
+	code := h.chat.Outcome.Code
 	switch {
 	case h.chatRejected:
 		return string(telegram.ChatRejected)
@@ -156,8 +165,23 @@ func (h *notifierHealth) chatResult(now time.Time) string {
 		return result.Pending
 	case now.Sub(h.chat.At) > maxChatAge:
 		return staleReason
+	case transientChatFailure(code) && !h.chatOK.IsZero() && now.Sub(h.chatOK) <= maxChatOKAge:
+		return result.OK
 	default:
-		return string(h.chat.Outcome.Code)
+		return string(code)
+	}
+}
+
+// transientChatFailure reports a failure that doesn't prove the token or chat is misconfigured.
+func transientChatFailure(code telegram.Code) bool {
+	switch code {
+	case telegram.RateLimited, telegram.Timeout, telegram.Unavailable:
+		return true
+	case telegram.OK, telegram.InvalidFiles, telegram.InvalidFingerprintKey, telegram.HTTP401,
+		telegram.ChatRejected, telegram.Rejected, telegram.NotMember, telegram.Restricted:
+		return false
+	default:
+		return false
 	}
 }
 

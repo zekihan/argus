@@ -225,6 +225,67 @@ func notifierScenario(t *testing.T) (*scenario, *fakeBotAPI) {
 	return s, bot
 }
 
+// watchdog reports /watchdog after requiring that the notifier status and metric agree with it.
+func (s *scenario) watchdog() (bool, NotifierStatus) {
+	s.t.Helper()
+	s.sample(testCheck)
+	s.send(sample(SelfTestCollection, SelfTestItem, s.now, s.now))
+	s.tick()
+	status, _ := s.e.NotifierStatus(s.now)
+	up := s.e.Watchdog(s.now, s.now)
+	metric := s.e.metrics.Gauge("argus_notifier_healthy", nil).Get()
+	if up != status.Healthy || metric != gauge(up) {
+		s.t.Fatal("watchdog, status and metric disagree", up, status, metric)
+	}
+	return up, status
+}
+
+func TestNotifierToleratesOneTransientChatFailure(t *testing.T) {
+	for _, reply := range []botReply{
+		{status: http.StatusServiceUnavailable},
+		{status: http.StatusTooManyRequests, body: `{"ok":false,"error_code":429}`},
+	} {
+		s, bot := notifierScenario(t)
+		var logs bytes.Buffer
+		s.e.logger = slog.New(slog.NewTextHandler(&logs, nil))
+		start := s.now
+		if up, status := s.watchdog(); !up {
+			t.Fatal(status)
+		}
+
+		bot.setChat(reply)
+		s.now = start.Add(chatEvery)
+		s.e.checkChat(t.Context())
+		if up, status := s.watchdog(); !up || status.Chat != result.OK {
+			t.Fatal("one transient failure took the notifier down", status)
+		}
+		if !strings.Contains(logs.String(), "level=WARN") ||
+			!strings.Contains(logs.String(), `msg="Notifier chat check failed"`) ||
+			strings.Contains(logs.String(), fakeToken) {
+			t.Fatal(logs.String())
+		}
+
+		s.now = start.Add(2 * chatEvery)
+		s.e.checkChat(t.Context())
+		s.now = start.Add(maxChatOKAge)
+		if up, status := s.watchdog(); !up {
+			t.Fatal("the last success is within the bound", status)
+		}
+		s.now = s.now.Add(time.Second)
+		up, status := s.watchdog()
+		if up || status.Chat == result.OK || status.Reason() != status.Chat {
+			t.Fatal("transient failures past the bound stayed healthy", status)
+		}
+
+		bot.setChat(botReply{})
+		s.now = start.Add(3 * chatEvery)
+		s.e.checkChat(t.Context())
+		if up, status = s.watchdog(); !up || status.Chat != result.OK {
+			t.Fatal("a successful chat check did not recover", status)
+		}
+	}
+}
+
 func TestNotifierLogsChatCheckCode(t *testing.T) {
 	s, bot := notifierScenario(t)
 	var logs bytes.Buffer
@@ -234,5 +295,50 @@ func TestNotifierLogsChatCheckCode(t *testing.T) {
 	if strings.Count(logs.String(), "code=unavailable") != 1 ||
 		strings.Contains(logs.String(), "upstream detail") {
 		t.Fatal(logs.String())
+	}
+}
+
+func TestNotifierFailsDefinitiveChatFailureImmediately(t *testing.T) {
+	chatNotFound := `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`
+	for _, test := range []struct {
+		reply botReply
+		want  telegram.Code
+	}{
+		{botReply{status: http.StatusBadRequest, body: chatNotFound}, telegram.ChatRejected},
+		{botReply{status: http.StatusForbidden}, telegram.ChatRejected},
+		{botReply{status: http.StatusUnauthorized}, telegram.HTTP401},
+	} {
+		s, bot := notifierScenario(t)
+		s.now = s.now.Add(time.Second)
+		bot.setChat(test.reply)
+		s.e.checkChat(t.Context())
+		if up, status := s.watchdog(); up || status.Chat != string(test.want) {
+			t.Fatal("definitive chat failure was tolerated", test.want, status)
+		}
+
+		bot.setChat(botReply{})
+		s.now = s.now.Add(chatEvery)
+		s.e.checkChat(t.Context())
+		if up, status := s.watchdog(); !up {
+			t.Fatal("a successful chat check did not recover", test.want, status)
+		}
+	}
+}
+
+func TestNotifierRequiresChatSuccessBeforeToleratingFailure(t *testing.T) {
+	s := newScenario(t, collection(testCheck, 0, 0, 1))
+	s.persist()
+	s.e.metrics = metrics.New()
+	bot := newFakeBot(t)
+	bot.setChat(botReply{status: http.StatusServiceUnavailable})
+	s.delivery(bot.client, false)
+	s.e.checkCredentials()
+	s.e.checkChat(t.Context())
+	s.tick()
+	if !s.sendOne() {
+		t.Fatal("missing setup request")
+	}
+	if up, status := s.watchdog(); up || status.Chat != string(telegram.Unavailable) {
+		t.Fatal("a transient failure passed without a prior success", status)
 	}
 }
