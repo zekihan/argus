@@ -109,6 +109,9 @@ type collectionState struct {
 type sampleState struct {
 	last, staleAt time.Time
 	dimensions    map[string]string
+	failures      []StatusFailure
+	latency       *time.Duration
+	started       time.Time
 }
 
 type subject struct {

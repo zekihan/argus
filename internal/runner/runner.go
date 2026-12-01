@@ -372,15 +372,24 @@ func (r *Runner) probeAPI(ctx context.Context) {
 		r.logger.DebugContext(ctx, "API probe failed")
 		status = kube.CodeOf(err)
 	}
-	if r.sampleSink == nil || ctx.Err() != nil {
+	if (r.sampleSink == nil && r.store == nil) || ctx.Err() != nil {
 		return
 	}
 	dimensions := map[string]string{"api": status}
-	r.sampleSink(ctx, store.Batch{Producer: config.APIServerGate, Samples: []store.Sample{{
-		Collection: config.APIServerGate, StartedAt: start, EndedAt: end, ValidFor: r.apiMaxAge,
-		Dimensions: dimensions, Failures: failures(dimensions, result.OK, nil),
-		Healthy: result.Healthy(status),
-	}}})
+	batch := store.Batch{
+		Producer: config.APIServerGate, Owner: collectionOwner,
+		Samples: []store.Sample{{
+			Collection: config.APIServerGate, StartedAt: start, EndedAt: end, ValidFor: r.apiMaxAge,
+			Dimensions: dimensions, Failures: failures(dimensions, result.OK, nil),
+			Healthy: result.Healthy(status), Latency: new(end.Sub(start)), EveryAttempt: true,
+		}},
+	}
+	if r.sampleSink != nil {
+		r.sampleSink(ctx, batch)
+	}
+	if r.store != nil {
+		r.persistSamples(ctx, batch)
+	}
 }
 
 func (r *Runner) refreshEntry(ctx context.Context, e *entry) {

@@ -86,18 +86,8 @@ func (e *Engine) maintenance(c *collectionState, now time.Time) time.Time {
 		if len(w.Scope) > 0 && !slices.ContainsFunc(w.Scope, match) {
 			continue
 		}
-		minute, _ := config.MinuteOfDay(w.Start)
-		utc := now.UTC()
-		start := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, minute, 0, 0, time.UTC)
-		if start.After(now) {
-			start = start.AddDate(0, 0, -1)
-		}
-		if now.Before(start.Add(time.Duration(w.Minutes)*time.Minute)) &&
-			slices.ContainsFunc(w.Weekdays, func(day string) bool {
-				d, _ := config.Weekday(day)
-				return start.Weekday() == d
-			}) &&
-			(active.IsZero() || start.Before(active)) {
+		start := maintenanceStart(w, now)
+		if !start.IsZero() && (active.IsZero() || start.Before(active)) {
 			active = start
 		}
 	}
@@ -159,4 +149,21 @@ func (i *Incident) sampleStarted() time.Time {
 		return i.Last
 	}
 	return i.sampleStart
+}
+
+func maintenanceStart(w config.Maintenance, now time.Time) time.Time {
+	minute, _ := config.MinuteOfDay(w.Start)
+	utc := now.UTC()
+	start := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, minute, 0, 0, time.UTC)
+	if start.After(now) {
+		start = start.AddDate(0, 0, -1)
+	}
+	if now.Before(start.Add(time.Duration(w.Minutes)*time.Minute)) &&
+		slices.ContainsFunc(w.Weekdays, func(day string) bool {
+			d, _ := config.Weekday(day)
+			return start.Weekday() == d
+		}) {
+		return start
+	}
+	return time.Time{}
 }

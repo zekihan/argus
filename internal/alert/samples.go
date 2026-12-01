@@ -174,6 +174,7 @@ func (e *Engine) recordSamples(c *collectionState, b *batchObservation) {
 			delete(b.items, item)
 			continue
 		}
+		state.record(sample, c.MaxAge)
 		state.last, state.dimensions = sample.EndedAt, sample.Dimensions
 		state.staleAt = time.Time{}
 		if c.enabled() {
