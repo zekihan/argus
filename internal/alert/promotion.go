@@ -21,15 +21,17 @@ const (
 )
 
 type promotion struct {
-	scopes   map[string]string
-	targets  map[int64]bool
-	deadline time.Time
+	scopes      map[string]string
+	targets     map[int64]bool
+	generations map[string]uint64
+	deadline    time.Time
 }
 
 func (e *Engine) beginPromotion(ctx context.Context) {
 	p := promotion{
 		scopes: make(map[string]string), targets: make(map[int64]bool),
-		deadline: e.started.Add(promotionWait),
+		generations: make(map[string]uint64),
+		deadline:    e.started.Add(promotionWait),
 	}
 	for _, c := range e.collections {
 		key := store.AlertModePrefix + c.Route
@@ -51,6 +53,7 @@ func (e *Engine) beginPromotion(ctx context.Context) {
 		producers[c.Producer] = true
 		for _, name := range c.DependsOn {
 			if g := e.gates[name]; g != nil {
+				p.generations[name] = g.state.Generation
 				for _, route := range g.routes {
 					producers[e.collections[route].Producer] = true
 				}
@@ -133,8 +136,18 @@ func (e *Engine) promotionSampled(i *Incident) bool {
 	return true
 }
 
-func (e *Engine) promoting(i *Incident) bool {
-	return e.delivery != nil && e.delivery.promotion.targets[i.ID]
+func (e *Engine) promotionKeepsMaturity(c *collectionState, i *Incident) bool {
+	if e.delivery == nil || !e.delivery.promotion.targets[i.ID] {
+		return false
+	}
+	for _, name := range c.DependsOn {
+		g := e.gates[name]
+		if g == nil || (g.ready && !g.state.Healthy) ||
+			g.state.Generation != e.delivery.promotion.generations[name] {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) enqueuePromotion(p promotion, now time.Time) {

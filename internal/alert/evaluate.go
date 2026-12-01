@@ -127,6 +127,7 @@ func (e *Engine) measure(
 ) {
 	boundary, eligible := e.sampleGeneration(c, i.Item, sample)
 	waiting := !eligible && e.awaitingGate(c, sample.end)
+	promoting := e.promotionKeepsMaturity(c, i)
 	if i.Continuous.Start.IsZero() {
 		i.Continuous.Start = sample.end
 		i.Continuous.Recoveries = e.recoveries(c)
@@ -138,7 +139,7 @@ func (e *Engine) measure(
 			w := i.Windows[f.Dimension]
 			p := c.Policy.ForDimension(f.Dimension)
 			if !waiting {
-				if !e.promoting(i) {
+				if !promoting {
 					revalidateWindow(i, &w, boundary, eligible)
 				}
 				advanceWindow(&w, p, sample.end, boundary, eligible)

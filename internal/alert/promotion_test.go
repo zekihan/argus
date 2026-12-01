@@ -237,6 +237,86 @@ func TestGatedPromotionWaitsForPostGateSample(t *testing.T) {
 	}
 }
 
+func startGatedPromotion(t *testing.T) (*scenario, int64) {
+	t.Helper()
+	s := gatedScenario(t)
+	s.cfg.Mode = config.ModeShadow
+	s.persist()
+	bot := newFakeBot(t)
+	s.delivery(bot.client, false)
+	for minute := range 4 {
+		s.at(minute)
+		s.sample(testGate)
+		s.sample(testCheck, testDim)
+		s.tick()
+	}
+	id := s.e.collections[testCheck].subject("").current.ID
+	s.cfg.Mode = config.ModeOn
+	s.at(4)
+	s.start()
+	s.delivery(bot.client, false)
+	s.tick()
+	if !s.sendOne() {
+		t.Fatal("delivery test missing")
+	}
+	return s, id
+}
+
+func TestPromotionSuppressesTargetWhileGateIsDown(t *testing.T) {
+	s, id := startGatedPromotion(t)
+	for sec := 10; sec <= 120; sec += 10 {
+		s.now = monday.Add(4*time.Minute + time.Duration(sec)*time.Second)
+		if sec%60 == 10 {
+			s.sample(testGate, testDim)
+			s.sample(testCheck, collectionDimension)
+		}
+		s.tick()
+	}
+	assertPromotionWithoutTarget(t, s, id)
+	if i := s.e.incidents[id]; i.Suppression.Gate != testGate || i.Real.Level != none {
+		t.Fatal(i)
+	}
+}
+
+func TestPromotionRestartsTargetWindowAfterGateFlap(t *testing.T) {
+	s, id := startGatedPromotion(t)
+	s.now = s.now.Add(10 * time.Second)
+	s.sample(testGate, testDim)
+	s.tick()
+	s.now = s.now.Add(30 * time.Second)
+	s.sample(testGate)
+	s.tick()
+	s.now = s.now.Add(10 * time.Second)
+	s.sample(testCheck, testDim)
+	s.tick()
+	assertPromotionWithoutTarget(t, s, id)
+
+	for minute := 1; minute <= 3; minute++ {
+		s.now = s.now.Add(time.Minute)
+		s.sample(testGate)
+		s.sample(testCheck, testDim)
+		s.tick()
+		part := s.e.delivery.parts[s.e.delivery.pending[id]]
+		if minute < 3 && part != nil || minute == 3 && (part == nil || part.Kind != kindFiring) {
+			t.Fatal(minute, part)
+		}
+	}
+}
+
+func assertPromotionWithoutTarget(t *testing.T, s *scenario, id int64) {
+	t.Helper()
+	var completed bool
+	for _, p := range s.storedOutbox() {
+		completed = completed || p.Kind == kindPromotion
+		if slices.Contains(p.IncidentIDs, id) {
+			t.Fatalf("dependent paged before its gate and window qualified: %s", p.Text)
+		}
+	}
+	if !completed {
+		t.Fatal("promotion did not complete")
+	}
+}
+
 func TestGatedFiringRestartsWithinGroupWait(t *testing.T) {
 	s := gatedScenario(t)
 	s.cfg.GroupWaitSeconds = new(30)
