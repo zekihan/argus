@@ -69,7 +69,7 @@ func Build(cfg config.Config, deps Deps) ([]Built, error) {
 func Kubernetes(cfg config.Config) bool {
 	for _, enabled := range cfg.Enabled() {
 		switch enabled.Name {
-		case "hosts", "doh", "pbs":
+		case "hosts", "doh", "pbs", "upstreams":
 		default:
 			return true
 		}
