@@ -68,6 +68,36 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 {{- default (printf "%s-data" (include "argus.fullname" .)) .Values.store.persistence.existingClaim -}}
 {{- end -}}
 
+{{- define "argus.statusPorts" -}}
+{{- $ports := dict -}}
+{{- if get (.Values.ui | default dict) "enabled" -}}
+{{- $_ := set $ports "ui" 8080 -}}
+{{- end -}}
+{{- if get (.Values.public | default dict) "enabled" -}}
+{{- if not .Values.store.enabled -}}
+{{- fail "public.enabled requires store.enabled" -}}
+{{- end -}}
+{{- $_ := set $ports "public" 8081 -}}
+{{- end -}}
+{{- $ports | toJson -}}
+{{- end -}}
+
+{{- define "argus.legacyAuthSecret" -}}
+{{- $explicitDefault := false -}}
+{{- range .Values.accessControl.tokens -}}
+{{- if eq .name "default" -}}
+{{- $explicitDefault = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $explicitDefault -}}
+{{- required "accessControl.existingSecret or a named default token is required" .Values.accessControl.existingSecret -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "argus.consumerTokenDir" -}}
+/var/run/argus-consumers/{{ . }}
+{{- end -}}
+
 {{/*
 argus.config renders the strict JSON configuration: the global timing, the
 chart-managed paths, and one section per enabled check without "enabled".
@@ -76,6 +106,28 @@ chart-managed paths, and one section per enabled check without "enabled".
 {{- $config := deepCopy .Values.config -}}
 {{- $_ := set $config "listenAddress" ":8443" -}}
 {{- $_ := set $config "tokenFile" "/var/run/argus-auth/token" -}}
+{{- range $name, $port := include "argus.statusPorts" . | fromJson -}}
+{{- $_ := set $config (printf "%sAddress" $name) (printf ":%d" ($port | int)) -}}
+{{- end -}}
+{{- with .Values.accessControl.tokens -}}
+{{- $tokens := list -}}
+{{- $names := dict -}}
+{{- range . -}}
+{{- if hasKey $names .name -}}
+{{- fail (printf "accessControl.tokens has duplicate name %s" .name) -}}
+{{- end -}}
+{{- $_ := set $names .name true -}}
+{{- $tokens = append $tokens (dict "name" .name "file" (printf "%s/token" (include "argus.consumerTokenDir" .name))) -}}
+{{- end -}}
+{{- $_ := set $config "accessControl" (dict "tokens" $tokens) -}}
+{{- end -}}
+{{- with .Values.alerting -}}
+{{- $alerting := omit . "telegram" -}}
+{{- if .telegram -}}
+{{- $_ := set $alerting "telegram" (dict "botTokenFile" "/etc/argus/telegram/token" "chatIDFile" "/etc/argus/telegram/chat_id") -}}
+{{- end -}}
+{{- $_ := set $config "alerting" $alerting -}}
+{{- end -}}
 {{- if and .Values.state.configMap.enabled .Values.state.existingConfigMap -}}
 {{- fail "state.existingConfigMap requires state.configMap.enabled=false" -}}
 {{- end -}}

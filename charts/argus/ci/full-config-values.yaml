@@ -3,7 +3,19 @@
 # field is missing here.
 {
   "accessControl": {
-    "existingSecret": "chart-validation-only"
+    "existingSecret": "chart-validation-only",
+    "tokens": [
+      {
+        "name": "operator",
+        "existingSecret": "argus-operator",
+        "secretKey": "operator-token"
+      },
+      {
+        "name": "sdash",
+        "existingSecret": "argus-sdash",
+        "secretKey": "sdash-token"
+      }
+    ]
   },
   "tls": {
     "existingSecret": "chart-validation-only"
@@ -33,9 +45,109 @@
       "name": "argus-state"
     }
   },
+  "ui": {
+    "enabled": true
+  },
+  "public": {
+    "enabled": true
+  },
+  "alerting": {
+    "mode": "shadow",
+    "modes": {
+      "doh": "shadow"
+    },
+    "source": "example-cluster",
+    "statusURL": "https://status.example.com/",
+    "telegram": {
+      "existingSecret": "argus",
+      "botTokenKey": "telegram_bot_token",
+      "chatIDKey": "telegram_chat_id"
+    },
+    "weeklyTest": {
+      "weekday": "mon",
+      "time": "06:00"
+    },
+    "groupWaitSeconds": 0,
+    "policies": {
+      "service": {
+        "afterSeconds": 300,
+        "minFailures": 2,
+        "notify": "page",
+        "reminderSeconds": 86400,
+        "resolveAfterSeconds": 180,
+        "dimensions": {
+          "collection": {
+            "afterSeconds": 0,
+            "minFailures": 1,
+            "notify": "quiet",
+            "reminderSeconds": 86400
+          }
+        }
+      }
+    },
+    "maintenance": [
+      {
+        "name": "sunday-outage",
+        "weekdays": [
+          "sun"
+        ],
+        "start": "03:25",
+        "minutes": 25,
+        "scope": [
+          "*"
+        ]
+      }
+    ],
+    "mute": [
+      {
+        "item": "hosts/nas",
+        "until": "2027-01-01T00:00:00Z",
+        "reason": "Example maintenance"
+      }
+    ]
+  },
+  "networkPolicy": {
+    "enabled": true,
+    "apiPeers": [
+      "10.43.0.1/32"
+    ],
+    "ingressFrom": [
+      {
+        "namespaceSelector": {
+          "matchLabels": {
+            "kubernetes.io/metadata.name": "monitoring"
+          }
+        }
+      }
+    ],
+    "uiIngressFrom": [
+      {
+        "namespaceSelector": {
+          "matchLabels": {
+            "kubernetes.io/metadata.name": "gatehouse"
+          }
+        }
+      }
+    ],
+    "publicIngressFrom": [
+      {
+        "namespaceSelector": {
+          "matchLabels": {
+            "kubernetes.io/metadata.name": "public-ingress"
+          }
+        }
+      }
+    ]
+  },
   "checks": {
     "hosts": {
       "enabled": true,
+      "alert": "hosts",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "doh-gate"
+      ],
+      "gate": "hosts-gate",
       "user": "argus",
       "timeoutSeconds": 20,
       "concurrency": 4,
@@ -55,6 +167,12 @@
     },
     "nodes": {
       "enabled": true,
+      "alert": "cluster",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "nodes-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -70,6 +188,12 @@
     },
     "postgres": {
       "enabled": true,
+      "alert": "cluster",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "postgres-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -82,6 +206,12 @@
     },
     "pgbackrest": {
       "enabled": true,
+      "alert": "backups",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "pgbackrest-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -100,6 +230,12 @@
     },
     "longhorn": {
       "enabled": true,
+      "alert": "cluster",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "longhorn-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -114,6 +250,12 @@
     },
     "cronjobs": {
       "enabled": true,
+      "alert": "cronjobs",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "cronjobs-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -129,6 +271,12 @@
     },
     "certificates": {
       "enabled": true,
+      "alert": "certificates",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "certificates-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -147,6 +295,12 @@
     },
     "pki": {
       "enabled": true,
+      "alert": "certificates",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "pki-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -169,6 +323,12 @@
     },
     "externalsecrets": {
       "enabled": true,
+      "alert": "cluster",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "externalsecrets-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -194,6 +354,12 @@
     },
     "argocd": {
       "enabled": true,
+      "alert": "cluster",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "argocd-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -207,6 +373,12 @@
     },
     "pvcs": {
       "enabled": true,
+      "alert": "quick",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "pvcs-gate",
       "intervalSeconds": 60,
       "collectionTimeoutSeconds": 45,
       "maxSampleAgeSeconds": 180,
@@ -233,6 +405,12 @@
     },
     "pbs": {
       "enabled": true,
+      "alert": "backups",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "pbs-gate",
       "intervalSeconds": 120,
       "collectionTimeoutSeconds": 40,
       "maxSampleAgeSeconds": 300,
@@ -254,6 +432,12 @@
     },
     "doh": {
       "enabled": true,
+      "alert": "fast",
+      "alertUnit": "collection",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "doh-gate",
       "url": "https://dns.example.com/dns-query",
       "name": "one.one.one.one",
       "expectedIPv4": "1.1.1.1",

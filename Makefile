@@ -22,7 +22,7 @@ test/integration: build
 audit: lint test test/race test/integration
 	$(GO) mod verify
 container-test:
-	./scripts/container_smoke.sh
+	HELM=$(HELM) PYTHON=$(PYTHON) ./scripts/container_smoke.sh
 chart-test: build
 	$(HELM) lint --strict charts/argus -f charts/argus/ci/default-values.yaml
 	$(HELM) lint --strict charts/argus -f charts/argus/ci/all-checks-values.yaml
