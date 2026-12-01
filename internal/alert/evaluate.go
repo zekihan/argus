@@ -108,6 +108,7 @@ func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, at
 	i.fresh, i.Last = true, at
 	i.Level, i.CappedBy = none, ""
 	i.Windows, i.Failures, i.Items = make(map[string]window), nil, nil
+	i.unknownFailures = nil
 	i.Continuous = failureRun{}
 	if i.Fired.IsZero() || at.Sub(i.Passed) >= c.Policy.ResolveAfter {
 		e.close(ctx, s, i, at, "healthy")
@@ -174,6 +175,7 @@ func (i *Incident) recordMatureWindows(policy config.Policy, failures []Failure)
 		}
 	}
 	i.Items = slices.Sorted(maps.Keys(items))
+	i.pruneUnknownFailures()
 }
 
 func preserveWindows(

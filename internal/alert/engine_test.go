@@ -704,7 +704,7 @@ func TestSelfTestRequiresFiringCandidate(t *testing.T) {
 func TestIncidentUpdatePreservesUnknownFields(t *testing.T) {
 	s := newScenario(t, collection(testCheck, 0, 0, 1))
 	s.persist()
-	s.sample(testCheck, testDim)
+	s.send(sample(testCheck, "b", s.now, s.now, testDim))
 	i := s.expect(kindFiring).i
 	var fields map[string]json.RawMessage
 	raw, err := json.Marshal(i)
@@ -712,6 +712,9 @@ func TestIncidentUpdatePreservesUnknownFields(t *testing.T) {
 		t.Fatal("could not encode incident", err)
 	}
 	fields["future"] = json.RawMessage(`{"metadata":"extra"}`)
+	fields["failures"] = json.RawMessage(
+		`[{"dimension":"health","reason":"unavailable","items":["b"],"futureDetail":"keep"}]`,
+	)
 	fields["real"] = json.RawMessage(`{"level":0,"futureAck":"keep"}`)
 	raw, err = json.Marshal(fields)
 	if err != nil {
@@ -724,7 +727,10 @@ func TestIncidentUpdatePreservesUnknownFields(t *testing.T) {
 	}
 	s.at(1)
 	s.start()
-	s.sample(testCheck, testDim)
+	s.send(
+		sample(testCheck, "a", s.now, s.now, testDim),
+		sample(testCheck, "b", s.now, s.now, testDim),
+	)
 	s.tick()
 	rows, err := s.db.ActiveIncidents(t.Context())
 	if err != nil || len(rows) != 1 {
@@ -734,8 +740,11 @@ func TestIncidentUpdatePreservesUnknownFields(t *testing.T) {
 	if err := json.Unmarshal(rows[0].Document, &fields); err != nil {
 		t.Fatal(err)
 	}
+	wantFailures := `[{"dimension":"health","reason":"unavailable","items":["a"]},` +
+		`{"dimension":"health","futureDetail":"keep","items":["b"],"reason":"unavailable"}]`
 	if string(fields["future"]) != `{"metadata":"extra"}` ||
-		!strings.Contains(string(fields["real"]), `"futureAck":"keep"`) {
+		!strings.Contains(string(fields["real"]), `"futureAck":"keep"`) ||
+		string(fields["failures"]) != wantFailures {
 		t.Fatal(fields)
 	}
 }

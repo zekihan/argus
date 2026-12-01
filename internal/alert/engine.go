@@ -141,9 +141,10 @@ type Incident struct {
 	Real        Delivery          `json:"real"`
 	Shadow      Delivery          `json:"shadow"`
 
-	sampleStart time.Time
-	fresh       bool
-	unknown     map[string]any
+	sampleStart     time.Time
+	fresh           bool
+	unknown         map[string]any
+	unknownFailures map[string]map[string]any
 }
 
 type Suppression struct {
