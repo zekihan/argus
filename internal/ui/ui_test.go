@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -146,7 +147,7 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 	handler := Handler{Source: status.New(engine, db)}
 	home := request(t, handler, "/")
 	assertStatusPage(t, home, key)
-	path := itemLink(t, home.Body.String(), key.Collection+"/"+key.Item)
+	path := linkHref(t, home.Body.String(), key.Collection+"/"+key.Item)
 	itemPage := request(t, handler, path)
 	if itemPage.Code != http.StatusOK ||
 		!strings.Contains(
@@ -156,6 +157,11 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 		t.Fatalf("item page: %d %s", itemPage.Code, itemPage.Body)
 	}
 	assertHistoryLinks(t, handler, home.Body.String())
+	const date = "2006-01-02 15:04:05Z"
+	assertPaginationLink(t, handler, path+"?limit=1", "Older samples",
+		now.Format(date), now.Add(-10*time.Second).Format(date))
+	assertPaginationLink(t, handler, "/?limit=1", "Older notifications",
+		"<td>resolved</td>", "<td>firing</td>")
 	incident := request(t, handler, "/?incident=42")
 	if incident.Code != 200 || !strings.Contains(incident.Body.String(), "Incident #42") ||
 		!strings.Contains(
@@ -166,12 +172,14 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 	}
 }
 
-func itemLink(t *testing.T, body, name string) string {
+func linkHref(t *testing.T, body, label string) string {
 	t.Helper()
-	link := regexp.MustCompile(`href="(/items/[^"]+)">` + regexp.QuoteMeta(html.EscapeString(name)))
+	link := regexp.MustCompile(
+		`href="([^"]+)">` + regexp.QuoteMeta(html.EscapeString(label)) + `</a>`,
+	)
 	match := link.FindStringSubmatch(body)
 	if len(match) == 0 {
-		t.Fatalf("no link for %q", name)
+		t.Fatalf("no link for %q", label)
 	}
 	return html.UnescapeString(match[1])
 }
@@ -181,7 +189,7 @@ func assertHistoryLinks(t *testing.T, handler Handler, body string) {
 	if strings.Contains(strings.ToLower(body), "%2f") {
 		t.Error("status page contains an encoded slash")
 	}
-	if path := itemLink(t, body, "gate"); path != "/items/gate" ||
+	if path := linkHref(t, body, "gate"); path != "/items/gate" ||
 		request(t, handler, path).Code != http.StatusOK {
 		t.Errorf("singleton history link failed: %q", path)
 	}
@@ -193,6 +201,32 @@ func assertHistoryLinks(t *testing.T, handler Handler, body string) {
 		if got := request(t, handler, path); got.Code != http.StatusNotFound {
 			t.Errorf("%s: got %d, want 404", path, got.Code)
 		}
+	}
+}
+
+func assertPaginationLink(t *testing.T, handler Handler, path, label, newest, older string) {
+	t.Helper()
+	first := request(t, handler, path)
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), newest) ||
+		strings.Contains(first.Body.String(), older) {
+		t.Fatalf("first page %q: %d %s", path, first.Code, first.Body)
+	}
+	base, err := url.Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	href := linkHref(t, first.Body.String(), label)
+	next, err := base.Parse(href)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := request(t, handler, next.RequestURI())
+	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), older) ||
+		strings.Contains(
+			second.Body.String(),
+			newest,
+		) || strings.Contains(second.Body.String(), label) {
+		t.Fatalf("second page %q: %d %s", next, second.Code, second.Body)
 	}
 }
 
@@ -248,6 +282,11 @@ func addNotificationFixture(t *testing.T, db *store.Store, now time.Time, key st
 				Outcome:     "shadow",
 				Text:        "PRIVATE_NOTIFICATION_BODY",
 				IncidentIDs: []int64{i.ID},
+			},
+			{
+				At:      now.Add(-time.Minute),
+				Kind:    "firing",
+				Outcome: "shadow",
 			},
 			{
 				At:          now.Add(-8 * 24 * time.Hour),

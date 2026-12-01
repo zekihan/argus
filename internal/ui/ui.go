@@ -46,13 +46,13 @@ type home struct {
 	Notifications    status.Notifications
 	HistoryAvailable bool
 	Truncated        bool
-	Next             string
+	Limit            int
 }
 
 type itemPage struct {
 	status.History
 
-	Next string
+	Limit int
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,9 +109,7 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 		Notifications:    notifications,
 		HistoryAvailable: snapshot.HistoryAvailable,
 		Truncated:        snapshot.Truncated,
-	}
-	if notifications.NextBefore != "" {
-		data.Next = pagination.NextQuery(notifications.NextBefore)
+		Limit:            pagination.Limit(),
 	}
 	render(w, r, "home", data)
 }
@@ -145,11 +143,7 @@ func (h Handler) item(w http.ResponseWriter, r *http.Request, key store.ItemKey,
 	case !found:
 		http.NotFound(w, r)
 	default:
-		data := itemPage{History: history}
-		if history.NextBefore != "" {
-			data.Next = pagination.NextQuery(history.NextBefore)
-		}
-		render(w, r, "item", data)
+		render(w, r, "item", itemPage{History: history, Limit: pagination.Limit()})
 	}
 }
 

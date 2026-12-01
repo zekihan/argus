@@ -63,9 +63,7 @@ func cursor(at time.Time, id int64) string {
 	return strconv.FormatInt(at.UnixNano(), 10) + "." + strconv.FormatInt(id, 10)
 }
 
-func (p Page) NextQuery(next string) string {
-	return url.Values{"before": {next}, "limit": {strconv.Itoa(p.limit)}}.Encode()
-}
+func (p Page) Limit() int { return p.limit }
 
 // ItemPath escapes each segment and preserves the separators. A singleton uses
 // just the collection path. An empty return means Gatehouse cannot forward the path as-is.
