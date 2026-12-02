@@ -1956,6 +1956,43 @@ independent and overlapped on most points:
    UptimeRobot (3.5 min) and `ArgusAbsent` (6.8 min); an invalid chat ID fired `/watchdog` (36 s),
    UptimeRobot (5 min) and `ArgusNotifierFailing` (12.6 min). All resolved after the fix.
 
+**Rollout notes (2026-12-02)**, from milestone 1 step 8 through milestone 2 step 14:
+1. **Shorter shadow (owner decision).** The owner ended both shadow periods early and asked for the
+   decisions to rest on the evidence already collected. Milestone 1's final comparison covered
+   10:36–21:19 UTC on Dec 1 with no miss, and paging went on at 21:20. Milestone 2's step 11 ran on
+   14:45–21:19 UTC without deliberate failures:
+   - every mapped pair was sampled in every 5-minute bucket on both sides;
+   - Gatus caught nothing Argus missed, and Argus would have paged nothing Gatus stayed quiet on,
+     apart from two renamed upstream repositories it correctly flagged;
+   - real failures proved only the HTTP status and upstream rename paths. The DNS, TCP/TLS, SSH
+     and pipeline kinds saw no outage in the window.
+
+   Milestone 2 paging went on at 21:32.
+2. **Fixes found in shadow.**
+   - **Longhorn locality (0.7.3):** a `best-effort` Longhorn volume whose only scheduling failure
+     is its local replica no longer fails `scheduled`.
+   - **Chat checks (0.7.4):** one transient Telegram chat check failure no longer takes
+     `/watchdog` down. It had flapped twice on Dec 1, and UptimeRobot saw the 503s both times.
+3. **Stacked drafts.** The four cutover drafts were stacked on each other's branches. After the
+   squash merges of #512 and #513, #514 and #515 conflicted with `main`. They were rebuilt from
+   their own commits as #518 and #519 rather than force-pushed. Stacked drafts need rebuilding
+   after each squash merge below them.
+4. **SDash.** SDash 4.0.0 replaces the `gatus` section with `argus`, a breaking config change. The
+   homelab runs SDash's `edge` image, which Renovate auto-merges, so the new build arrived before
+   its wiring. SDash ignores the unknown top-level `gatus` key, so only the widget was empty in the
+   meantime. The consumer PR was split into the platform side (#520) and the SDash switch (#521):
+   - the platform side covers the `sdash` and `operator` tokens, the `argus-api-ca` bundle and the
+     admission policy;
+   - one ExternalSecret template projects each named consumer's token.
+5. **Retirement findings.**
+   - Deleting Gatus's route made ExternalDNS remove the public `gatus.noqer.com` record.
+   - Argus doesn't prune, so its reader Role and RoleBinding in `gatus` were deleted live.
+   - The `gatus` namespace outlives the workloads until reloader, trust-manager and
+     network-baseline stop rendering into it.
+   - The RustFS bucket block carries `prevent_destroy` for every bucket. Removing one bucket needed
+     an uncommitted local override for that single apply. A documented procedure is open with the
+     owner.
+
 **Upstream collection shadow findings (0.7.1):** The 100-repository GitHub queries took
 9.9–11.5 s and sometimes returned 502. Batches of 25 took 3.4–3.8 s. A Codeberg branch request
 took 14.6 s, exceeding the shared 10 s request budget. Use smaller batches and separate
