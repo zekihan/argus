@@ -2,6 +2,13 @@ package pbs
 
 import (
 	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +17,7 @@ import (
 
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/result"
+	"github.com/zekihan/argus/internal/runner"
 )
 
 func group(store, kind, id string, last time.Time, guest string) Group {
@@ -25,10 +33,14 @@ func eval(
 	cfg config.PBS,
 	groups []Group,
 	now time.Time,
-	reg *metrics.Registry,
+	metricsOut io.Writer,
 ) result.Collection {
 	t.Helper()
-	collections := New(cfg, nil, reg).Evaluate(groups, now)
+	check := New(cfg, nil, metricsOut != nil)
+	collections := check.Evaluate(groups, now)
+	if metricsOut != nil {
+		check.WritePrometheus(metricsOut)
+	}
 	if len(collections) != 1 || collections[0].Route != Route {
 		t.Fatalf("collections = %+v", collections)
 	}
@@ -49,7 +61,7 @@ func TestFreshnessEdges(t *testing.T) {
 	maxAgeWindow := 26 * time.Hour
 	last := now.Add(-maxAgeWindow)
 	cfg := config.PBS{MaxAgeSeconds: int(maxAgeWindow / time.Second)}
-	reg := metrics.New()
+	var buf bytes.Buffer
 	secret := "argus@pbs!token:super-secret-value" //nolint:gosec // Synthetic test credential, never leaves the fixture.
 	collection := eval(t, cfg, []Group{
 		group("truenas", "vm", "100", last, "web"),
@@ -57,7 +69,7 @@ func TestFreshnessEdges(t *testing.T) {
 		group("truenas", "vm", "102", now.Add(time.Minute), ""),
 		group("truenas", "ct", "200", time.Time{}, secret),
 		group("truenas", "host", "pve-1", last, "not a name"),
-	}, now, reg)
+	}, now, &buf)
 	if got := item(
 		t,
 		collection,
@@ -85,8 +97,6 @@ func TestFreshnessEdges(t *testing.T) {
 	if item(t, collection, "truenas/host/pve-1").Values["guest"] != nil {
 		t.Fatal("unsafe comment became a guest name")
 	}
-	var buf bytes.Buffer
-	reg.WritePrometheus(&buf)
 	text := buf.String()
 	if !strings.Contains(
 		text,
@@ -98,6 +108,124 @@ func TestFreshnessEdges(t *testing.T) {
 	}
 }
 
+func TestPBSMetricDropsTimestampForGroupWithoutBackup(t *testing.T) {
+	now := time.Date(2026, time.November, 23, 12, 0, 0, 0, time.UTC)
+	last := now.Add(-time.Hour)
+	check := New(config.PBS{MaxAgeSeconds: 93600}, nil, true)
+	const series = `argus_pbs_last_backup_timestamp_seconds{backup_id="100",backup_type="vm",datastore="truenas"}`
+
+	check.Evaluate([]Group{group("truenas", "vm", "100", last, "")}, now)
+	var buf bytes.Buffer
+	check.WritePrometheus(&buf)
+	if !strings.Contains(buf.String(), series+" "+strconv.FormatInt(last.Unix(), 10)+"\n") {
+		t.Fatalf("initial metrics = %s", buf.String())
+	}
+
+	collections := check.Evaluate([]Group{group("truenas", "vm", "100", time.Time{}, "")}, now)
+	if got := item(t, collections[0], "truenas/vm/100").Results["freshness"]; got != "no_backup" {
+		t.Fatalf("group without a backup = %s", got)
+	}
+	buf.Reset()
+	check.WritePrometheus(&buf)
+	if strings.Contains(buf.String(), series) {
+		t.Fatalf("metric for a group without a backup was still exported: %s", buf.String())
+	}
+}
+
+type inventoryReader struct {
+	groups []Group
+	err    error
+}
+
+func (r *inventoryReader) Groups(context.Context) ([]Group, error) {
+	return r.groups, r.err
+}
+
+func TestPBSMetricFollowsSuccessfulInventory(t *testing.T) {
+	last := time.Now().Truncate(time.Second).Add(-time.Hour)
+	next := last.Add(time.Minute)
+	vm := group("truenas", "vm", "100", last, "")
+	ct := group("truenas", "ct", "100", last, "")
+	ctUpdated := group("truenas", "ct", "100", next, "")
+	vmReturned := group("truenas", "vm", "100", next, "")
+	const vmSeries = lastBackup + `{backup_id="100",backup_type="vm",datastore="truenas"} `
+	const ctSeries = lastBackup + `{backup_id="100",backup_type="ct",datastore="truenas"} `
+	previous := strconv.FormatInt(last.Unix(), 10)
+	current := strconv.FormatInt(next.Unix(), 10)
+
+	api := &inventoryReader{}
+	cfg := config.PBS{MaxAgeSeconds: 93600, Expected: []string{vm.Key(), ct.Key()}}
+	reg := metrics.New()
+	r := runner.New(slog.New(slog.DiscardHandler), "test", nil, time.Minute)
+	r.SetMetrics(reg)
+	r.Add(New(cfg, api, true), runner.Timing{Timeout: time.Second, MaxAge: time.Minute})
+	handler := r.MetricsHandler(reg.Server("").Handler)
+
+	tests := []struct {
+		name   string
+		groups []Group
+		err    error
+		health string
+		want   []string
+	}{
+		{
+			name:   "initial",
+			groups: []Group{vm, ct},
+			health: "1",
+			want:   []string{vmSeries + previous, ctSeries + previous},
+		},
+		{
+			name:   "failure",
+			err:    runner.Fail("forbidden"),
+			health: "0",
+			want:   []string{vmSeries + previous, ctSeries + previous},
+		},
+		{
+			name:   "missing",
+			groups: []Group{ctUpdated},
+			health: "0",
+			want:   []string{ctSeries + current},
+		},
+		{
+			name:   "returns",
+			groups: []Group{vmReturned, ctUpdated},
+			health: "1",
+			want:   []string{vmSeries + current, ctSeries + current},
+		},
+		{
+			name:   "ambiguous",
+			groups: []Group{vm, vmReturned, ctUpdated},
+			health: "0",
+			want:   []string{ctSeries + current},
+		},
+		{name: "empty", health: "0"},
+	}
+	for _, step := range tests {
+		api.groups, api.err = step.groups, step.err
+		r.Refresh(t.Context(), "pbs")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(
+			rec,
+			httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil),
+		)
+		wantHealth := `argus_collection_healthy{collection="pbs/backups"} ` + step.health + "\n"
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), wantHealth) {
+			t.Fatalf("%s: metrics status %d, want %s", step.name, rec.Code, wantHealth)
+		}
+		var got []string
+		for line := range strings.Lines(rec.Body.String()) {
+			if strings.HasPrefix(line, lastBackup+"{") {
+				got = append(got, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		slices.Sort(got)
+		slices.Sort(step.want)
+		if !slices.Equal(got, step.want) {
+			t.Fatalf("%s: timestamps = %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
 func TestExpectedExcludeAndDuplicates(t *testing.T) {
 	now := time.Date(2026, time.November, 23, 12, 0, 0, 0, time.UTC)
 	last := now.Add(-time.Hour)
@@ -106,13 +234,13 @@ func TestExpectedExcludeAndDuplicates(t *testing.T) {
 		Expected:      []string{"truenas/vm/100", "truenas/vm/404"},
 		Exclude:       []string{"truenas/ct/9"},
 	}
-	reg := metrics.New()
+	var buf bytes.Buffer
 	collection := eval(t, cfg, []Group{
 		group("truenas", "vm", "100", last, ""),
 		group("truenas", "vm", "100", last, ""),
 		group("truenas", "vm", "7", last, "extra"),
 		group("truenas", "ct", "9", last.Add(-100*time.Hour), "retired"),
-	}, now, reg)
+	}, now, &buf)
 	if got := item(t, collection, "truenas/vm/100").Results["freshness"]; got != "ambiguous" {
 		t.Fatalf("duplicate = %s", got)
 	}
@@ -125,8 +253,6 @@ func TestExpectedExcludeAndDuplicates(t *testing.T) {
 	if _, ok := collection.Find("truenas/ct/9"); ok {
 		t.Fatal("excluded group was reported")
 	}
-	var buf bytes.Buffer
-	reg.WritePrometheus(&buf)
 	if strings.Contains(buf.String(), `backup_id="9"`) ||
 		strings.Contains(buf.String(), "retired") {
 		t.Fatalf("excluded group was exported: %s", buf.String())

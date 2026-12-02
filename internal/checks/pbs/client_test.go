@@ -192,7 +192,7 @@ func TestNullPBSInventory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			collections, err := New(cfg, api, nil).Collect(t.Context(), time.Now)
+			collections, err := New(cfg, api, false).Collect(t.Context(), time.Now)
 			if code := runner.Code(err); code != "decode" || len(collections) != 0 {
 				t.Fatalf(
 					"expected decode and no collections, got code %q and %+v",
