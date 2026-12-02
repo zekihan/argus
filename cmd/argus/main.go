@@ -303,7 +303,7 @@ func serveConfigured(
 		return err
 	}
 	if metricsSrv != nil {
-		metricsSrv.Handler = alerts.metricsHandler(metricsSrv.Handler)
+		metricsSrv.Handler = alerts.metricsHandler(r.MetricsHandler(metricsSrv.Handler))
 		go serveMetrics(metricsSrv, metricsListener, logger)
 	}
 	enabled := cfg.Enabled()

@@ -13,6 +13,6 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return pbs.New(c, api, deps.Metrics), nil
+		return pbs.New(c, api, deps.Metrics != nil), nil
 	})
 }

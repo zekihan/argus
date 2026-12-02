@@ -1,6 +1,9 @@
 package runner
 
 import (
+	"io"
+	"net/http"
+
 	"github.com/zekihan/go-commons/metrics"
 
 	"github.com/zekihan/argus/internal/result"
@@ -16,6 +19,21 @@ const collectionHealthy = "argus_collection_healthy"
 // Call before Run. A nil registry disables collection metrics.
 func (r *Runner) SetMetrics(reg *metrics.Registry) {
 	r.reg = reg
+}
+
+// MetricsHandler appends metrics from checks that export their own snapshots.
+func (r *Runner) MetricsHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		next.ServeHTTP(w, req)
+		if req.URL.Path != "/metrics" {
+			return
+		}
+		for _, entry := range r.entries {
+			if check, ok := entry.check.(interface{ WritePrometheus(w io.Writer) }); ok {
+				check.WritePrometheus(w)
+			}
+		}
+	})
 }
 
 // observeCollection publishes 1 when the collection aggregate is healthy

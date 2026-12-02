@@ -2,7 +2,9 @@ package pbs
 
 import (
 	"context"
+	"io"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/zekihan/go-commons/metrics"
@@ -12,10 +14,7 @@ import (
 )
 
 const (
-	Route = "pbs/backups"
-	// LastBackup is one series per backup group. A group that disappears keeps
-	// its last sample until the process restarts, so a removed backup stays
-	// armed. Excluded groups are never recorded.
+	Route      = "pbs/backups"
 	lastBackup = "argus_pbs_last_backup_timestamp_seconds"
 )
 
@@ -30,14 +29,15 @@ type Reader interface {
 
 // Check evaluates PBS backup freshness.
 type Check struct {
-	config config.PBS
-	api    Reader
-	reg    *metrics.Registry
+	config         config.PBS
+	api            Reader
+	metricsEnabled bool
+	timestamps     atomic.Pointer[metrics.Registry]
 }
 
-// New returns a PBS backup check. Reg may be nil when metrics are disabled.
-func New(c config.PBS, api Reader, reg *metrics.Registry) *Check {
-	return &Check{config: c, api: api, reg: reg}
+// New returns a PBS backup check.
+func New(c config.PBS, api Reader, metricsEnabled bool) *Check {
+	return &Check{config: c, api: api, metricsEnabled: metricsEnabled}
 }
 
 func (c *Check) Name() string { return "pbs" }
@@ -103,16 +103,40 @@ func (c *Check) Evaluate(groups []Group, now time.Time) []result.Collection {
 	collection := result.Collection{
 		Route: Route, Check: Route, Dimensions: dimensions,
 		Results: map[string]string{"inventory": result.Inventory(missing, unexpected)},
-	}
-	for _, key := range ordered {
-		group, ok := seen[key]
-		collection.Items = append(collection.Items, c.itemFreshness(key, group, ok, now))
+		Items:   c.evaluateItems(ordered, seen, now),
 	}
 	return []result.Collection{collection}
 }
 
+// WritePrometheus exports timestamps from the last successful inventory.
+func (c *Check) WritePrometheus(w io.Writer) {
+	if timestamps := c.timestamps.Load(); timestamps != nil {
+		timestamps.WritePrometheus(w)
+	}
+}
+
+func (c *Check) evaluateItems(keys []string, seen map[string]Group, now time.Time) []result.Item {
+	// The registry has no deletion API. Swap a complete snapshot so concurrent
+	// scrapes see one inventory and departed series are dropped.
+	var timestamps *metrics.Registry
+	if c.metricsEnabled {
+		timestamps = metrics.New()
+	}
+	items := make([]result.Item, 0, len(keys))
+	for _, key := range keys {
+		group, ok := seen[key]
+		items = append(items, c.itemFreshness(key, group, ok, now, timestamps))
+	}
+	if timestamps != nil {
+		c.timestamps.Store(timestamps)
+	}
+	return items
+}
+
 // itemFreshness evaluates one ordered key's freshness dimension.
-func (c *Check) itemFreshness(key string, group Group, ok bool, now time.Time) result.Item {
+func (c *Check) itemFreshness(
+	key string, group Group, ok bool, now time.Time, timestamps *metrics.Registry,
+) result.Item {
 	item := result.Item{Target: key, Values: map[string]any{}}
 	switch {
 	case !ok:
@@ -124,13 +148,9 @@ func (c *Check) itemFreshness(key string, group Group, ok bool, now time.Time) r
 		if !single {
 			item.Results = map[string]string{dimensionFreshness: result.Reason("ambiguous")}
 		} else {
-			item.Results, item.Values = freshness(
-				group,
-				now,
-				time.Duration(maximum)*time.Second,
-			)
+			item.Results, item.Values = freshness(group, now, time.Duration(maximum)*time.Second)
+			observeTimestamp(timestamps, group)
 		}
-		c.observe(group)
 	}
 	return item
 }
@@ -168,11 +188,11 @@ func freshness(
 	}
 }
 
-func (c *Check) observe(group Group) {
-	if c.reg == nil || !group.HasLast {
+func observeTimestamp(reg *metrics.Registry, group Group) {
+	if reg == nil || !group.HasLast {
 		return
 	}
-	c.reg.Gauge(lastBackup, metrics.Labels{
+	reg.Gauge(lastBackup, metrics.Labels{
 		"datastore":   group.Store,
 		"backup_type": group.Type,
 		"backup_id":   group.ID,
