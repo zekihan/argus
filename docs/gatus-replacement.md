@@ -1990,8 +1990,15 @@ independent and overlapped on most points:
    - The `gatus` namespace outlives the workloads until reloader, trust-manager and
      network-baseline stop rendering into it.
    - The RustFS bucket block carries `prevent_destroy` for every bucket. Removing one bucket needed
-     an uncommitted local override for that single apply. A documented procedure is open with the
-     owner.
+     an uncommitted local override for that single apply. The homelab's
+     `terraform/rustfs/AGENTS.md` now documents that procedure (homelab #538).
+6. **After retirement.** The probe groups are no longer generated from the frozen Gatus baseline.
+   `platform/argus/values.probes.yaml` is edited directly, and the converter, the baseline and the
+   parity mapping are deleted (homelab #539). Two checks that lived in them moved:
+   - the Gatehouse route test requires `probe-redirects.yaml` to hold exactly the identity probes
+     that follow redirects;
+   - the vmalert log rule test checks each rule's firing condition and hold time instead of
+     comparing queries with Gatus's.
 
 **Upstream collection shadow findings (0.7.1):** The 100-repository GitHub queries took
 9.9–11.5 s and sometimes returned 502. Batches of 25 took 3.4–3.8 s. A Codeberg branch request
