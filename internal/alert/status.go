@@ -97,9 +97,26 @@ func (e *Engine) Status(now time.Time, limit int) Status {
 func (e *Engine) HasItem(key store.ItemKey) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.collectionForItem(key) != nil
+}
+
+func (e *Engine) ItemStatus(key store.ItemKey, now time.Time) (ItemStatus, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.collectionForItem(key)
+	if c == nil {
+		return ItemStatus{}, false
+	}
+	return e.itemStatus(c, key.Item, now), true
+}
+
+func (e *Engine) collectionForItem(key store.ItemKey) *collectionState {
 	c := e.collections[key.Collection]
-	return c != nil && key.Collection != SelfTestCollection && c.items[key.Item] != nil &&
-		(key.Item != "" || !c.hasSummary)
+	if c == nil || key.Collection == SelfTestCollection || c.items[key.Item] == nil ||
+		(key.Item == "" && c.hasSummary) {
+		return nil
+	}
+	return c
 }
 
 // ResolveItemPath splits a decoded path at the longest matching collection route.

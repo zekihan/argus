@@ -874,12 +874,23 @@ Argus uses the longest known collection route and treats the rest as the item na
 uses the collection alone, for example `/items/longhorn/system` or `/v1/history/longhorn/system`.
 The status page displays names that Gatehouse would reject or normalize as plain text.
 
-- **The status page** is server-rendered (`html/template`), without JavaScript, refreshing every
-  60 s:
+- **The status page** is server-rendered (`html/template`). An optional health summary updates
+  every 60 s and keeps its last snapshot visible while retrying a failed update. After two minutes
+  without a successful update it labels current health unknown. The update script is embedded in
+  the live overview and authorized by its content hash. Polls read current verdicts and open
+  incidents from the alert engine. A bar keeps the details snapshot time, freshness state and
+  refresh action visible while scrolling. Refreshing installs a complete snapshot in place and
+  keeps the selected section or item in view. A refresh failure leaves the captured page open
+  and offers a connection retry. A newer summary marks details as older, and changes to individual
+  verdicts or open incidents are highlighted even when the totals match. The details are arranged
+  in this order:
   - open incidents, suppressions and active maintenance first;
   - then each group's items with verdict, failing dimensions with reasons, since when, a 7-day
     strip and availability from the store, and last latency;
-  - the notification log of the last 7 days, linked to its incidents.
+  - the notification log of the last 7 days, linked to its incidents by affected item where known.
+
+  An item's sample history page reads its current verdict directly from the alert engine and
+  shows when the check last ran, its seven-day availability and any open incident.
 
   Its content follows the same hygiene rules as the API.
 - **Moving `status.noqer.com`** (milestone 1, before cutover). The hostname moves from the `gatus`

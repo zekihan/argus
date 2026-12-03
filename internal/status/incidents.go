@@ -3,6 +3,8 @@ package status
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/zekihan/argus/internal/alert"
@@ -90,6 +92,7 @@ type Notification struct {
 
 type Notifications struct {
 	Entries    []Notification
+	Subjects   map[int64]store.ItemKey
 	NextBefore string
 	Available  bool
 }
@@ -114,11 +117,18 @@ func (s *Source) Notifications(
 		last := rows[len(rows)-1]
 		out.NextBefore = cursor(last.At, last.ID)
 	}
+	ids := make(map[int64]struct{})
 	for _, row := range rows {
 		out.Entries = append(out.Entries, Notification{
 			At: row.At, Kind: result.ReasonCode(row.Kind),
 			Outcome: result.ReasonCode(row.Outcome), IncidentIDs: row.IncidentIDs,
 		})
+		for _, id := range row.IncidentIDs {
+			ids[id] = struct{}{}
+		}
+	}
+	if subjects, err := s.store.IncidentKeys(readCtx, slices.Collect(maps.Keys(ids))); err == nil {
+		out.Subjects = subjects
 	}
 	return out, nil
 }

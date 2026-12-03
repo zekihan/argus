@@ -113,6 +113,10 @@ type History struct {
 	NextBefore string   `json:"nextBefore,omitempty"`
 }
 
+func (s *Source) HasItem(key store.ItemKey) bool {
+	return s.engine.HasItem(key)
+}
+
 type Sample struct {
 	StartedAt time.Time           `json:"startedAt"`
 	EndedAt   time.Time           `json:"endedAt"`
@@ -126,7 +130,7 @@ func (s *Source) History(
 	ctx context.Context, key store.ItemKey, now time.Time, page Page,
 ) (History, bool, error) {
 	out := History{ItemKey: key, Samples: []Sample{}, Available: s.store != nil}
-	found := s.engine.HasItem(key)
+	found := s.HasItem(key)
 	if s.store == nil {
 		return out, found, nil
 	}
