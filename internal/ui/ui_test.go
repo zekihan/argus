@@ -313,6 +313,11 @@ func assertStatusFilters(t *testing.T, handler Handler, key store.ItemKey) {
 	if !strings.Contains(returned.Body.String(), `<details class="history" open>`) {
 		t.Error("returning to an item did not open its daily breakdown")
 	}
+	_, row, _ := strings.Cut(returned.Body.String(), `id="`+focus+`"`)
+	const refreshBase = "/?q=LONGHORN&refresh=on&reload=1&verdict=unhealthy&focus="
+	if href := linkHref(t, row, "Refresh snapshot"); href != refreshBase+focus+"#"+focus {
+		t.Errorf("refreshing the returned row lost its location or filters: %s", href)
+	}
 }
 
 func assertClearedRowFallback(t *testing.T, handler Handler, key store.ItemKey) {

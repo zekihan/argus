@@ -101,9 +101,10 @@ func newHealthSummary(asOf time.Time, truncated bool, incidents alert.IncidentLi
 	}
 }
 
-type sectionSnapshot struct {
+type detailSnapshot struct {
 	AsOf       time.Time
 	RefreshURL string
+	Name       string
 }
 
 type overview struct {
@@ -176,8 +177,12 @@ func (p *overview) LiveHealth() *healthSummary {
 	return &summary
 }
 
-func (p *overview) SectionSnapshot(section string) sectionSnapshot {
-	return sectionSnapshot{AsOf: p.AsOf, RefreshURL: p.reloadURL + "#" + section}
+func (p *overview) SnapshotAt(anchor, name string) detailSnapshot {
+	link := p.reloadURL + "#" + anchor
+	if sectionForRow(anchor) != "" {
+		link = focusedURL(p.reloadURL, anchor)
+	}
+	return detailSnapshot{AsOf: p.AsOf, RefreshURL: link, Name: name}
 }
 
 func (p *overview) OpenSuppressions() bool { return sectionForFocus(p.Focus) == suppressions }

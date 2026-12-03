@@ -21,8 +21,12 @@ const counters = {
 };
 const tones = ["healthy", "unhealthy", "pending", "unknown"];
 const detailsTime = Date.parse(time.dateTime);
+const detailHeadline = heading.textContent;
+const detailOpenCount = openCount.textContent;
+const detailCounts = Object.fromEntries(Object.entries(counters).map(([verdict, element]) => [verdict, element.textContent]));
 
 let lastUpdate = Date.now();
+let lastReading = detailsTime;
 let staleTimer;
 let refreshTimer;
 let refreshing = false;
@@ -37,10 +41,10 @@ function showRefreshStatus(message, live, announce) {
   refreshStatus.classList.toggle("delayed", !live);
 }
 
-function showDetailsAge(label, older) {
+function showDetailsAge(label, warn) {
   for (const element of detailsLabels) {
     if (element.textContent !== label) element.textContent = label;
-    element.classList.toggle("delayed", older);
+    element.classList.toggle("delayed", warn);
   }
 }
 
@@ -67,8 +71,10 @@ function updateSummary(next) {
   const restored = refreshStatus.classList.contains("delayed");
   const open = `${next.open}${next.openTruncated ? "+" : ""} open ${next.open === 1 && !next.openTruncated ? "incident" : "incidents"}`;
   let countsChanged = openCount.textContent !== open;
+  let detailsDiffer = detailHeadline !== next.headline || detailOpenCount !== open;
   for (const [verdict, element] of Object.entries(counters)) {
     const value = String(next[verdict]);
+    if (detailCounts[verdict] !== value) detailsDiffer = true;
     if (element.textContent !== value) {
       countsChanged = true;
       element.textContent = value;
@@ -84,11 +90,12 @@ function updateSummary(next) {
   summary.classList.remove("stale", ...tones);
   summary.classList.add(next.tone);
   lastUpdate = Date.now();
+  lastReading = Date.parse(next.asOf);
   scheduleStaleStatus();
 
-  const detailsBecameOlder = !olderDetails && (countsChanged || Date.parse(next.asOf) > detailsTime);
-  olderDetails ||= detailsBecameOlder;
-  showDetailsAge(olderDetails ? "Older details" : "Details captured", olderDetails);
+  olderDetails ||= detailsDiffer || lastReading > detailsTime;
+  const detailStatus = olderDetails ? "Older details" : "Details captured";
+  showDetailsAge(detailsDiffer ? "Live summary differs" : detailStatus, detailsDiffer);
   refreshLink.textContent = "Refresh details";
   showRefreshStatus("Updates every 60 seconds", true, false);
   if (next.headline !== previous) {
@@ -97,13 +104,12 @@ function updateSummary(next) {
     liveAnnouncement.textContent = `${next.healthy} healthy, ${next.unhealthy} unhealthy, ${next.pending} pending, ${open}.`;
   } else if (restored) {
     liveAnnouncement.textContent = "Live updates resumed";
-  } else if (detailsBecameOlder) {
-    liveAnnouncement.textContent = "A newer summary is available. Refresh details to update the snapshot.";
   }
 }
 
 function validateSummary(value) {
-  if (!value || typeof value.asOf !== "string" || !Number.isFinite(Date.parse(value.asOf)) ||
+  const asOf = typeof value?.asOf === "string" ? Date.parse(value.asOf) : NaN;
+  if (!Number.isFinite(asOf) || asOf < lastReading ||
       typeof value.updated !== "string" || !value.updated.trim() ||
       typeof value.headline !== "string" || !value.headline.trim() ||
       !tones.includes(value.tone) || typeof value.openTruncated !== "boolean" ||
