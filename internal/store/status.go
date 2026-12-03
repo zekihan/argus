@@ -15,6 +15,13 @@ type ItemDay struct {
 	Latency                         *time.Duration
 }
 
+const rollupDay = 24 * time.Hour
+
+// ItemDaysStart is the start of the oldest band in ItemDays.
+func ItemDaysStart(now time.Time) time.Time {
+	return now.Truncate(time.Hour).Add(time.Hour - 7*rollupDay)
+}
+
 // ItemDays reads only the requested keys and their bounded hourly rollups.
 // Each day is a 24-bucket band, oldest first, ending in the current hour.
 func (s *Store) ItemDays(ctx context.Context, keys []ItemKey, now time.Time) ([]ItemDay, error) {
@@ -26,8 +33,7 @@ func (s *Store) ItemDays(ctx context.Context, keys []ItemKey, now time.Time) ([]
 		return nil, errRead
 	}
 	hour := now.Truncate(time.Hour)
-	const day = 24 * time.Hour
-	first := hour.Add(time.Hour - 7*day)
+	first := ItemDaysStart(now)
 	return readRows(ctx, s.reader, scanItemDay, `
 		WITH wanted AS (
 			SELECT key AS idx, value->>'collection' AS collection, value->>'item' AS item
@@ -40,8 +46,8 @@ func (s *Store) ItemDays(ctx context.Context, keys []ItemKey, now time.Time) ([]
 		LEFT JOIN items i USING (collection, item)
 		LEFT JOIN rollups r ON r.collection = w.collection AND r.item = w.item AND r.hour BETWEEN ? AND ?
 		GROUP BY 1, 2, i.last_failure_at, i.latency_ns`,
-		string(encoded), first.UnixNano(), day.Nanoseconds(),
-		hour.Add(time.Hour-day).UnixNano(), first.UnixNano(), hour.UnixNano())
+		string(encoded), first.UnixNano(), rollupDay.Nanoseconds(),
+		hour.Add(time.Hour-rollupDay).UnixNano(), first.UnixNano(), hour.UnixNano())
 }
 
 func scanItemDay(rows *sql.Rows) (ItemDay, error) {
@@ -64,6 +70,34 @@ func (s *Store) Incident(ctx context.Context, id int64) ([]Incident, error) {
 		FROM incidents WHERE id = ?`,
 		id,
 	)
+}
+
+func (s *Store) IncidentKeys(ctx context.Context, ids []int64) (map[int64]ItemKey, error) {
+	if len(ids) == 0 {
+		return map[int64]ItemKey{}, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, errRead
+	}
+	type subject struct {
+		ID  int64
+		Key ItemKey
+	}
+	rows, err := readRows(ctx, s.reader, func(row *sql.Rows) (subject, error) {
+		var s subject
+		err := row.Scan(&s.ID, &s.Key.Collection, &s.Key.Item)
+		return s, err
+	}, `SELECT i.id, i.collection, i.item FROM json_each(?) AS ref
+		JOIN incidents AS i ON i.id = ref.value`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	keys := make(map[int64]ItemKey, len(rows))
+	for _, row := range rows {
+		keys[row.ID] = row.Key
+	}
+	return keys, nil
 }
 
 // RecentIncidents reads closed incidents whose delivery has finished.

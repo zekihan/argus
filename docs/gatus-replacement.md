@@ -874,12 +874,16 @@ Argus uses the longest known collection route and treats the rest as the item na
 uses the collection alone, for example `/items/longhorn/system` or `/v1/history/longhorn/system`.
 The status page displays names that Gatehouse would reject or normalize as plain text.
 
-- **The status page** is server-rendered (`html/template`), without JavaScript, refreshing every
-  60 s:
+- **The status page** is server-rendered (`html/template`). An optional same-origin health summary
+  updates every 60 s and keeps its last snapshot visible while retrying a failed update. Its script
+  runs inside the summary frame. The details retain their snapshot until the operator refreshes them:
   - open incidents, suppressions and active maintenance first;
   - then each group's items with verdict, failing dimensions with reasons, since when, a 7-day
     strip and availability from the store, and last latency;
-  - the notification log of the last 7 days, linked to its incidents.
+  - the notification log of the last 7 days, linked to its incidents by affected item where known.
+
+  An item's sample history page includes its current verdict, seven-day availability and any
+  open incident when the item is still monitored.
 
   Its content follows the same hygiene rules as the API.
 - **Moving `status.noqer.com`** (milestone 1, before cutover). The hostname moves from the `gatus`

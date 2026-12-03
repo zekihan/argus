@@ -147,26 +147,31 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 	handler := Handler{Source: status.New(engine, db)}
 	home := request(t, handler, "/")
 	assertStatusPage(t, home, key)
-	path := linkHref(t, home.Body.String(), key.Collection+"/"+key.Item)
-	itemPage := request(t, handler, path)
+	path := "/items/" + status.ItemPath(key)
+	itemPage := visit(t, handler, linkHref(t, home.Body.String(), key.Item))
 	if itemPage.Code != http.StatusOK ||
 		!strings.Contains(
 			itemPage.Body.String(),
 			"no_backup",
-		) || strings.Contains(itemPage.Body.String(), hostile) {
+		) || !strings.Contains(itemPage.Body.String(), "10s observed") ||
+		strings.Contains(itemPage.Body.String(), hostile) {
 		t.Fatalf("item page: %d %s", itemPage.Code, itemPage.Body)
 	}
 	assertHistoryLinks(t, handler, home.Body.String())
-	const date = "2006-01-02 15:04:05Z"
 	assertPaginationLink(t, handler, path+"?limit=1", "Older samples",
-		now.Format(date), now.Add(-10*time.Second).Format(date))
+		now.Format(time.RFC3339), now.Add(-10*time.Second).Format(time.RFC3339))
 	assertPaginationLink(t, handler, "/?limit=1", "Older notifications",
-		"<td>resolved</td>", "<td>firing</td>")
+		"</span>Resolved", "</span>Firing")
+	assertNotificationReturn(t, handler, key)
+	assertStatusFilters(t, handler, key)
+	assertLiveSummary(t, handler)
+	assertClearedRowFallback(t, handler, key)
+	assertStaticItemHistory(t, handler, path)
 	incident := request(t, handler, "/?incident=42")
 	if incident.Code != 200 || !strings.Contains(incident.Body.String(), "Incident #42") ||
 		!strings.Contains(
 			incident.Body.String(),
-			"closed",
+			">Closed</",
 		) || strings.Contains(incident.Body.String(), hostile) {
 		t.Fatalf("incident page: %d %s", incident.Code, incident.Body)
 	}
@@ -175,7 +180,7 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 func linkHref(t *testing.T, body, label string) string {
 	t.Helper()
 	link := regexp.MustCompile(
-		`href="([^"]+)">` + regexp.QuoteMeta(html.EscapeString(label)) + `</a>`,
+		`href="([^"]+)"[^>]*>` + regexp.QuoteMeta(html.EscapeString(label)) + `</a>`,
 	)
 	match := link.FindStringSubmatch(body)
 	if len(match) == 0 {
@@ -184,13 +189,24 @@ func linkHref(t *testing.T, body, label string) string {
 	return html.UnescapeString(match[1])
 }
 
+func visit(t *testing.T, handler Handler, href string) *httptest.ResponseRecorder {
+	t.Helper()
+	target, err := url.Parse(href)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request(t, handler, target.RequestURI())
+}
+
 func assertHistoryLinks(t *testing.T, handler Handler, body string) {
 	t.Helper()
-	if strings.Contains(strings.ToLower(body), "%2f") {
-		t.Error("status page contains an encoded slash")
+	for _, match := range regexp.MustCompile(`href="(/items/[^"?]+)`).FindAllStringSubmatch(body, -1) {
+		if strings.Contains(strings.ToLower(match[1]), "%2f") {
+			t.Errorf("item path contains an encoded slash: %q", match[1])
+		}
 	}
-	if path := linkHref(t, body, "gate"); path != "/items/gate" ||
-		request(t, handler, path).Code != http.StatusOK {
+	if path := linkHref(t, body, "gate"); !strings.HasPrefix(path, "/items/gate?from=") ||
+		visit(t, handler, path).Code != http.StatusOK {
 		t.Errorf("singleton history link failed: %q", path)
 	}
 	for _, path := range []string{
@@ -207,9 +223,10 @@ func assertHistoryLinks(t *testing.T, handler Handler, body string) {
 func assertPaginationLink(t *testing.T, handler Handler, path, label, newest, older string) {
 	t.Helper()
 	first := request(t, handler, path)
-	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), newest) ||
-		strings.Contains(first.Body.String(), older) {
-		t.Fatalf("first page %q: %d %s", path, first.Code, first.Body)
+	_, firstRecords, _ := strings.Cut(first.Body.String(), `class="record-list"`)
+	if first.Code != http.StatusOK || !strings.Contains(firstRecords, newest) ||
+		strings.Contains(firstRecords, older) {
+		t.Fatalf("first page %q returned status %d or an unexpected record", path, first.Code)
 	}
 	base, err := url.Parse(path)
 	if err != nil {
@@ -221,12 +238,10 @@ func assertPaginationLink(t *testing.T, handler Handler, path, label, newest, ol
 		t.Fatal(err)
 	}
 	second := request(t, handler, next.RequestURI())
-	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), older) ||
-		strings.Contains(
-			second.Body.String(),
-			newest,
-		) || strings.Contains(second.Body.String(), label) {
-		t.Fatalf("second page %q: %d %s", next, second.Code, second.Body)
+	_, secondRecords, _ := strings.Cut(second.Body.String(), `class="record-list"`)
+	if second.Code != http.StatusOK || !strings.Contains(secondRecords, older) ||
+		strings.Contains(secondRecords, newest) || strings.Contains(second.Body.String(), label) {
+		t.Fatalf("second page %q returned status %d or an unexpected record", next, second.Code)
 	}
 }
 
@@ -235,9 +250,10 @@ func assertStatusPage(t *testing.T, got *httptest.ResponseRecorder, key store.It
 	const hostile = `<script>alert(1)</script>`
 	body := got.Body.String()
 	for _, want := range []string{
-		`http-equiv="refresh" content="60"`, "Open incidents", "Suppressions and maintenance",
-		"planned", "blocked by gate", "muted", "no_backup", "0.00%", "0.00 ms", "&lt;script&gt;",
-		`href="/items/` + status.ItemPath(key) + `"`, `href="/?incident=42"`,
+		"Enable live summary", "Open incidents", "Suppressions and maintenance",
+		"planned", "Blocked by gate", "Muted", "no_backup", "0.00%", "0.00 ms", "&lt;script&gt;",
+		"Daily intervals (UTC)", "Had failures", "No data", "Snapshot taken", "10s observed",
+		`href="/items/` + status.ItemPath(key) + `?from=`, `incident=42`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q from response %d", want, got.Code)
@@ -251,6 +267,118 @@ func assertStatusPage(t *testing.T, got *httptest.ResponseRecorder, key store.It
 	if got.Code != http.StatusOK ||
 		!strings.Contains(got.Header().Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatalf("status page: %d %v %s", got.Code, got.Header(), body)
+	}
+}
+
+const (
+	refreshMeta  = `http-equiv="refresh"`
+	summaryFrame = `src="/?panel=live-summary"`
+)
+
+func assertStatusFilters(t *testing.T, handler Handler, key store.ItemKey) {
+	t.Helper()
+	target := "/?q=LONGHORN&verdict=unhealthy"
+	filtered := request(t, handler, target)
+	body := filtered.Body.String()
+	if filtered.Code != http.StatusOK || !strings.Contains(body, "Showing 1 of 2 items") ||
+		!strings.Contains(body, "Enable live summary") ||
+		strings.Contains(body, refreshMeta) {
+		t.Fatalf("filtered view: %d %s", filtered.Code, body)
+	}
+	live := visit(t, handler, linkHref(t, body, "Enable live summary"))
+	if live.Code != http.StatusOK || !strings.Contains(live.Body.String(), summaryFrame) ||
+		!strings.Contains(live.Body.String(), "Showing 1 of 2 items") {
+		t.Errorf("enabling auto-refresh did not preserve the filters: %d", live.Code)
+	}
+	paused := visit(t, handler, linkHref(t, live.Body.String(), "Pause live summary"))
+	if paused.Code != http.StatusOK || strings.Contains(paused.Body.String(), summaryFrame) {
+		t.Errorf("pause did not disable auto-refresh: %d", paused.Code)
+	}
+	fromFilter := visit(t, handler, linkHref(t, live.Body.String(), key.Item))
+	focus := rowID(key, "check")
+	returnURL := linkHref(t, fromFilter.Body.String(), "Back to monitored items")
+	if fromFilter.Code != http.StatusOK ||
+		returnURL != "/?q=LONGHORN&refresh=on&verdict=unhealthy&focus="+focus+"#"+focus {
+		t.Error("item history lost the originating row, filters, or live setting")
+	}
+	returned := visit(t, handler, returnURL)
+	if !strings.Contains(returned.Body.String(), `<details class="history" open>`) {
+		t.Error("returning to an item did not open its daily breakdown")
+	}
+}
+
+func assertClearedRowFallback(t *testing.T, handler Handler, key store.ItemKey) {
+	t.Helper()
+	focus := rowID(key, "check")
+	missing := request(t, handler, "/?refresh=on&verdict=healthy&focus="+focus)
+	const target = "/?refresh=on&verdict=healthy&focus=monitored#monitored"
+	if missing.Code != http.StatusSeeOther || missing.Header().Get("Location") != target {
+		t.Fatalf("missing row redirected to %q, got status %d",
+			missing.Header().Get("Location"), missing.Code)
+	}
+	filtered := visit(t, handler, target)
+	if !strings.Contains(filtered.Body.String(), "No monitored items match these filters.") {
+		t.Error("missing row fallback did not show the empty filtered list")
+	}
+}
+
+func assertStaticItemHistory(t *testing.T, handler Handler, itemPath string) {
+	t.Helper()
+	detail := request(t, handler, itemPath+"?limit=1&refresh=on")
+	if strings.Contains(detail.Body.String(), refreshMeta) {
+		t.Error("item history refreshes automatically")
+	}
+	href, err := url.Parse(linkHref(t, detail.Body.String(), "Older samples"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := request(t, handler, href.RequestURI())
+	if older.Code != http.StatusOK || !strings.Contains(older.Body.String(), "Latest samples") {
+		t.Errorf("older samples lost pagination: %d", older.Code)
+	}
+}
+
+func assertLiveSummary(t *testing.T, handler Handler) {
+	t.Helper()
+	live := request(t, handler, "/?q=LONGHORN&refresh=on")
+	if strings.Contains(live.Body.String(), refreshMeta) ||
+		!strings.Contains(live.Body.String(), `name="refresh" value="on"`) ||
+		!strings.Contains(live.Header().Get("Content-Security-Policy"), "frame-src 'self'") {
+		t.Error("live overview must keep the interactive document static and allow the summary")
+	}
+	panel := request(t, handler, "/?panel=live-summary")
+	policy := panel.Header().Get("Content-Security-Policy")
+	if panel.Code != http.StatusOK ||
+		!strings.Contains(panel.Body.String(), refreshMeta+` content="60"`) ||
+		!strings.Contains(panel.Body.String(), `src="/?panel=live-script"`) ||
+		!strings.Contains(panel.Body.String(), "Some items are unhealthy") ||
+		strings.Contains(panel.Body.String(), "<form") ||
+		!strings.Contains(policy, "frame-ancestors 'self'") ||
+		!strings.Contains(policy, "connect-src 'self'") {
+		t.Error("the health summary must refresh as a same-origin read-only frame")
+	}
+	data := request(t, handler, "/?panel=live-health")
+	if data.Code != http.StatusOK ||
+		!strings.Contains(data.Body.String(), `id="live-health"`) ||
+		strings.Contains(data.Body.String(), "<script") {
+		t.Error("the refresh endpoint must render only the current summary")
+	}
+}
+
+func assertNotificationReturn(t *testing.T, handler Handler, key store.ItemKey) {
+	t.Helper()
+	overview := request(t, handler, "/?limit=1")
+	href := linkHref(t, overview.Body.String(), "Older notifications")
+	older := request(t, handler, strings.TrimSuffix(href, "#notifications"))
+	_, notificationLog, _ := strings.Cut(older.Body.String(), `id="notifications"`)
+	detail := request(t, handler, linkHref(t, notificationLog, itemName(key)))
+	if detail.Code != http.StatusOK ||
+		linkHref(t, detail.Body.String(), "Back to notifications") != href {
+		t.Error("incident detail lost the originating notification page")
+	}
+	external := request(t, handler, "/?incident=42&from=https://example.net/%23notifications")
+	if linkHref(t, external.Body.String(), "Back to notifications") != "/#notifications" {
+		t.Error("incident detail accepted an external return location")
 	}
 }
 
@@ -284,9 +412,10 @@ func addNotificationFixture(t *testing.T, db *store.Store, now time.Time, key st
 				IncidentIDs: []int64{i.ID},
 			},
 			{
-				At:      now.Add(-time.Minute),
-				Kind:    "firing",
-				Outcome: "shadow",
+				At:          now.Add(-time.Minute),
+				Kind:        "firing",
+				Outcome:     "shadow",
+				IncidentIDs: []int64{i.ID},
 			},
 			{
 				At:          now.Add(-8 * 24 * time.Hour),

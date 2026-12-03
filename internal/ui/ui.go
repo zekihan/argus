@@ -3,56 +3,88 @@ package ui
 
 import (
 	"bytes"
+	"embed"
 	"fmt"
 	"html/template"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	_ "embed"
+	"unicode"
 
 	"github.com/zekihan/argus/internal/alert"
+	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/status"
 	"github.com/zekihan/argus/internal/store"
 )
 
-//go:embed status.html
-var pageHTML string
+//go:embed status.html styles.html
+var assets embed.FS
+
+//go:embed live-summary.js
+var liveSummaryScript []byte
 
 var page = template.Must(template.New("status").Funcs(template.FuncMap{
-	"utc":      func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05Z") },
-	"itemPath": status.ItemPath,
-	"percent":  func(f float64) float64 { return f * 100 },
-	"ms":       func(f float64) string { return fmt.Sprintf("%.2f ms", f) },
-	"dayState": dayState,
-}).Parse(pageHTML))
+	"utc":         func(t time.Time) string { return t.UTC().Format("02 Jan 2006, 15:04:05 UTC") },
+	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+	"bandTime":    func(t time.Time) string { return t.UTC().Format("02 Jan 15:04") },
+	"itemName":    itemName,
+	"itemURL":     itemURL,
+	"incidentURL": incidentURL,
+	"rowID":       rowID,
+	"focusedURL":  focusedURL,
+	"percent":     func(f float64) string { return fmt.Sprintf("%.2f%%", f*100) },
+	"ms":          func(f float64) string { return fmt.Sprintf("%.2f ms", f) },
+	"dayState":    dayState,
+	"dayLabel":    dayLabel,
+	"observed":    observed,
+	"label":       label,
+	"outcome":     outcome,
+	"mode":        mode,
+}).ParseFS(assets, "status.html", "styles.html"))
 
 type Handler struct {
 	Source *status.Source
 }
 
-type group struct {
-	Name  string
-	Items []status.Row
+type pageHeader struct {
+	Title    string
+	LinkBase string
+	BrandURL string
 }
 
-type home struct {
-	Groups           []group
-	Open             []alert.IncidentView
-	OpenTruncated    bool
-	Maintenance      []alert.ActiveMaintenance
-	Notifications    status.Notifications
-	HistoryAvailable bool
-	Truncated        bool
-	Limit            int
+func (h pageHeader) SectionURL(section string) string {
+	return overviewLocation{Base: h.LinkBase, Section: section}.URL()
 }
+
+const (
+	liveSummaryTemplate = "live-summary"
+	liveHealthTemplate  = "live-health"
+	liveScriptPanel     = "live-script"
+)
 
 type itemPage struct {
 	status.History
 
-	Limit int
+	Header            pageHeader
+	Return            overviewLocation
+	Current           *overviewItem
+	CoverageAvailable bool
+	Latest, Older     string
+}
+
+type incidentPage struct {
+	alert.IncidentView
+
+	Header     pageHeader
+	Return     overviewLocation
+	SubjectURL string
+}
+
+type errorPage struct {
+	Header pageHeader
+	Title  string
+	Detail string
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +98,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/", r.URL.Path == "/healthz", r.URL.Path == "/health", validItem:
 	default:
-		http.NotFound(w, r)
+		showError(w, r, http.StatusNotFound, "Page not found",
+			"Check the address or return to the status overview.")
 		return
 	}
 	if !readMethod(w, r) {
@@ -84,13 +117,30 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
-	if selection := r.URL.Query().Get("incident"); selection != "" {
+	query := r.URL.Query()
+	if selection := query.Get("incident"); selection != "" {
 		h.incident(w, r, now, selection)
 		return
 	}
-	pagination, err := status.ParsePage(r.URL.Query())
+	switch panel := query.Get("panel"); panel {
+	case liveScriptPanel:
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		if r.Method != http.MethodHead {
+			if _, err := w.Write(liveSummaryScript); err != nil {
+				return
+			}
+		}
+		return
+	case liveSummaryTemplate, liveHealthTemplate:
+		snapshot := h.Source.Snapshot(r.Context(), now)
+		incidents := h.Source.OpenIncidents(now)
+		summary := summarizeHealth(snapshot, incidents)
+		render(w, r, http.StatusOK, panel, &summary)
+		return
+	}
+	pagination, err := status.ParsePage(query)
 	if err != nil {
-		http.Error(w, "invalid_pagination", http.StatusBadRequest)
+		badPagination(w, r)
 		return
 	}
 	snapshot := h.Source.Snapshot(r.Context(), now)
@@ -99,68 +149,85 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 	if err != nil {
 		notifications.Available = false
 	}
-	data := home{
-		Groups: groupItems(
-			snapshot.Items,
-		),
-		Open:             incidents.Open,
-		OpenTruncated:    incidents.Truncated,
-		Maintenance:      snapshot.Maintenance,
-		Notifications:    notifications,
-		HistoryAvailable: snapshot.HistoryAvailable,
-		Truncated:        snapshot.Truncated,
-		Limit:            pagination.Limit(),
+	data := overviewPage(snapshot, incidents, notifications, query)
+	if fallback := data.FallbackURL(); fallback != "" {
+		w.Header().Set("Location", fallback)
+		w.WriteHeader(http.StatusSeeOther)
+		return
 	}
-	render(w, r, "home", data)
-}
-
-func groupItems(items []status.Row) []group {
-	var groups []group
-	index := make(map[string]int)
-	for _, item := range items {
-		i, found := index[item.Group]
-		if !found {
-			i = len(groups)
-			index[item.Group] = i
-			groups = append(groups, group{Name: item.Group})
-		}
-		groups[i].Items = append(groups[i].Items, item)
-	}
-	slices.SortFunc(groups, func(a, b group) int { return strings.Compare(a.Name, b.Name) })
-	return groups
+	render(w, r, http.StatusOK, "home", data)
 }
 
 func (h Handler) item(w http.ResponseWriter, r *http.Request, key store.ItemKey, now time.Time) {
-	pagination, err := status.ParsePage(r.URL.Query())
+	query := r.URL.Query()
+	pagination, err := status.ParsePage(query)
 	if err != nil {
-		http.Error(w, "invalid_pagination", http.StatusBadRequest)
+		badPagination(w, r)
 		return
 	}
 	history, found, err := h.Source.History(r.Context(), key, now, pagination)
 	switch {
 	case err != nil:
-		http.Error(w, "history_unavailable", http.StatusServiceUnavailable)
+		showError(w, r, http.StatusServiceUnavailable, "Sample history unavailable",
+			"Try refreshing this page in a moment.")
 	case !found:
-		http.NotFound(w, r)
+		showError(w, r, http.StatusNotFound, "Item not found",
+			"The item may have been removed and its sample history may have expired.")
 	default:
-		render(w, r, "item", itemPage{History: history, Limit: pagination.Limit()})
+		latest, older := pageLinks(r.URL.EscapedPath(), query, history.NextBefore, "#samples")
+		back := returnLocation(query, monitored)
+		snapshot := h.Source.Snapshot(r.Context(), now)
+		data := itemPage{
+			History: history,
+			Header: pageHeader{
+				Title:    itemName(key) + " · Argus",
+				LinkBase: back.Base,
+				BrandURL: back.Base,
+			},
+			Return:            back,
+			Current:           currentOverviewItem(snapshot, key),
+			CoverageAvailable: snapshot.HistoryAvailable,
+			Latest:            latest,
+			Older:             older,
+		}
+		render(w, r, http.StatusOK, "item", data)
 	}
 }
 
 func (h Handler) incident(w http.ResponseWriter, r *http.Request, now time.Time, selection string) {
 	id, err := strconv.ParseInt(selection, 10, 64)
 	if err != nil || id < 1 {
-		http.NotFound(w, r)
+		showError(w, r, http.StatusNotFound, "Incident not found", "Check the incident link.")
 		return
 	}
 	incident, found, err := h.Source.Incident(r.Context(), id, now)
 	switch {
 	case err != nil:
-		http.Error(w, "history_unavailable", http.StatusServiceUnavailable)
+		showError(w, r, http.StatusServiceUnavailable, "Incident history unavailable",
+			"Try refreshing this page in a moment.")
 	case !found:
-		http.NotFound(w, r)
+		showError(w, r, http.StatusNotFound, "Incident not found",
+			"The incident may be older than the seven-day history.")
 	default:
-		render(w, r, "incident", incident)
+		section := openAlerts
+		if !incident.Closed.IsZero() {
+			section = noticeLog
+		}
+		back := returnLocation(r.URL.Query(), section)
+		data := incidentPage{
+			IncidentView: incident,
+			Header: pageHeader{
+				Title:    "Incident #" + strconv.FormatInt(id, 10) + " · Argus",
+				LinkBase: back.Base,
+				BrandURL: back.Base,
+			},
+			Return: back,
+		}
+		if incident.Item != "" {
+			key := store.ItemKey{Collection: incident.Collection, Item: incident.Item}
+			data.SubjectURL = itemURL(key, back.Base, back.Section, back.Focus)
+		}
+		render(w, r, http.StatusOK, "incident", data)
 	}
 }
 
@@ -171,19 +238,93 @@ func dayState(day status.Day) string {
 	case day.HealthySeconds < day.ObservedSeconds:
 		return "failed"
 	default:
-		return "healthy"
+		return healthyState
 	}
 }
 
-func render(w http.ResponseWriter, r *http.Request, name string, data any) {
+func dayLabel(day status.Day) string {
+	switch dayState(day) {
+	case healthyState:
+		return "100% availability"
+	case "failed":
+		return fmt.Sprintf("%.2f%% availability", day.HealthySeconds/day.ObservedSeconds*100)
+	default:
+		return "No data"
+	}
+}
+
+func observed(seconds float64) string {
+	if seconds < 1 {
+		return "Under 1s observed"
+	}
+	return result.Duration(seconds) + " observed"
+}
+
+func label(value string) string {
+	value = strings.ReplaceAll(value, "_", " ")
+	runes := []rune(value)
+	if len(runes) > 0 {
+		runes[0] = unicode.ToUpper(runes[0])
+	}
+	return string(runes)
+}
+
+func outcome(value string) string {
+	switch value {
+	case "ok":
+		return "Delivered"
+	case "shadow":
+		return "Shadow (test only)"
+	default:
+		return label(value)
+	}
+}
+
+func mode(value string) string {
+	switch value {
+	case "on":
+		return "Live"
+	case "off":
+		return "Off"
+	case "shadow":
+		return "Shadow (test only)"
+	default:
+		return "Unknown"
+	}
+}
+
+func badPagination(w http.ResponseWriter, r *http.Request) {
+	showError(w, r, http.StatusBadRequest, "History link is invalid",
+		"Return to the status overview to find the latest records.")
+}
+
+func showError(w http.ResponseWriter, r *http.Request, code int, title, detail string) {
+	data := errorPage{
+		Header: pageHeader{Title: title + " · Argus", LinkBase: "/"},
+		Title:  title,
+		Detail: detail,
+	}
+	render(w, r, code, "error", data)
+}
+
+func render(w http.ResponseWriter, r *http.Request, code int, name string, data any) {
 	var body bytes.Buffer
 	if err := page.ExecuteTemplate(&body, name, data); err != nil {
 		http.Error(w, "response_encoding_error", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().
-		Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+	policy := "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+	switch view, isOverview := data.(*overview); {
+	case name == liveSummaryTemplate:
+		policy += "frame-ancestors 'self'; script-src 'self'; connect-src 'self'"
+	case isOverview && view.LiveSummary:
+		policy += "frame-ancestors 'none'; frame-src 'self'"
+	default:
+		policy += "frame-ancestors 'none'"
+	}
+	w.Header().Set("Content-Security-Policy", policy)
+	w.WriteHeader(code)
 	if r.Method != http.MethodHead {
 		if _, err := body.WriteTo(w); err != nil {
 			return

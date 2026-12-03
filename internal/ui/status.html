@@ -3,104 +3,409 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60">
-<title>Argus status</title>
-<style>
-  :root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
-  body { margin: 2rem auto; padding: 0 1rem; max-width: 80rem; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; vertical-align: top; padding: .5rem; border-bottom: 1px solid GrayText; }
-  .scroll { overflow-x: auto; }
-  .strip { display: flex; gap: .2rem; }
-  .strip span { display: inline-block; width: .7rem; height: 1rem; border-radius: .15rem; background: GrayText; }
-  .strip .healthy { background: #22834b; }
-  .strip .failed { background: #c64443; }
-  .nowrap { white-space: nowrap; }
-  ul { padding-inline-start: 1.25rem; }
-</style>
+<title>{{.Title}}</title>
+{{template "styles"}}
 </head>
-<body><main>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="shell masthead-inner">
+    <a class="brand" href="{{if .BrandURL}}{{.BrandURL}}{{else}}/{{end}}">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Argus
+    </a>
+    <nav aria-label="Status">
+      <a href="{{.SectionURL "incidents"}}">Incidents</a>
+      <a href="{{.SectionURL "monitored"}}">Monitored items</a>
+      <a href="{{.SectionURL "notifications"}}">Notifications</a>
+    </nav>
+  </div>
+</header>
+<main class="shell" id="main" tabindex="-1">
 {{end}}
 {{define "foot"}}</main></body></html>{{end}}
-{{define "item-name"}}{{.Collection}}{{if .Item}}/{{.Item}}{{end}}{{end}}
-{{define "item-link"}}{{with itemPath .ItemKey}}<a href="/items/{{.}}">{{template "item-name" $}}</a>{{else}}{{template "item-name" $}}{{end}}{{end}}
-{{define "incident-summary"}}
-  <a href="/?incident={{.ID}}">#{{.ID}}</a>
-  {{.Key.String}} · {{.State}} · {{utc .Started}}
-  {{with .Suppression.Gate}} · blocked by {{.}}{{end}}
-  {{with .Suppression.Collection}} · blocked by {{.}}{{end}}
-  {{if not .Suppression.MaintenanceSince.IsZero}} · maintenance{{end}}
-  {{if not .Suppression.MuteSince.IsZero}} · muted{{end}}
+
+{{define "time"}}<time datetime="{{iso .}}">{{utc .}}</time>{{end}}
+
+{{define "availability-summary"}}
+  <span class="history-top">
+    <span class="strip" aria-hidden="true">
+      {{range .Days}}<i class="bar {{dayState .}}" title="{{dayLabel .}}{{if .ObservedSeconds}}, {{observed .ObservedSeconds}}{{end}}"></i>{{end}}
+    </span>
+    <strong>{{percent .Uptime}}</strong>
+  </span>
+  <span class="coverage">{{observed .ObservedSeconds}}</span>
 {{end}}
-{{define "home"}}{{template "head"}}
-<h1>Argus status</h1>
-<section>
-<h2>Open incidents</h2>
-<ul>{{range .Open}}<li>{{template "incident-summary" .}}</li>{{else}}<li>No open incidents</li>{{end}}</ul>
-{{if .OpenTruncated}}<p>More open incidents exist.</p>{{end}}
-<h2>Suppressions and maintenance</h2>
-<ul>
-{{range .Maintenance}}<li>{{.Name}} · {{utc .StartsAt}} to {{utc .EndsAt}}</li>{{end}}
-{{range .Groups}}{{range .Items}}{{if or .BlockedBy .Muted}}
-<li>{{template "item-link" .}}
-  {{with .BlockedBy}} · blocked by {{.}}{{end}}{{if .Muted}} · muted{{end}}</li>
-{{end}}{{end}}{{end}}
+
+{{define "suppression-count"}}{{len .}} blocked or muted {{if eq (len .) 1}}item{{else}}items{{end}}{{end}}
+
+{{define "incident-suppression"}}
+  {{with .Gate}}<span>Blocked by {{.}}</span>{{end}}
+  {{with .Collection}}<span>Blocked by {{.}}</span>{{end}}
+  {{if not .MaintenanceSince.IsZero}}<span>Maintenance</span>{{end}}
+  {{if not .MuteSince.IsZero}}<span>Muted</span>{{end}}
+{{end}}
+
+{{define "item-suppression"}}
+  {{with .BlockedBy}}<span>Blocked by {{.}}</span>{{end}}
+  {{if .Muted}}<span>Muted</span>{{end}}
+  {{if .Maintenance}}<span>Maintenance</span>{{end}}
+{{end}}
+
+{{define "current-failures"}}
+<ul class="failures" role="list">
+  {{range .}}<li><strong>{{.Dimension}}</strong> <code>{{.Reason}}</code>
+    <span class="subtle">Since {{template "time" .Since}}</span></li>{{end}}
 </ul>
+{{end}}
+
+{{define "scoreboard"}}
+  <ul class="scoreboard" role="list" aria-label="Monitored items by verdict">
+    <li><strong class="score-value ink-healthy">{{.Count.Healthy}}</strong><span class="score-label">Healthy</span></li>
+    <li>
+      {{if and .Count.Unhealthy .UnhealthyURL}}<a href="{{.UnhealthyURL}}">{{end}}
+      <strong class="score-value ink-unhealthy">{{.Count.Unhealthy}}</strong> <span class="score-label">Unhealthy</span>
+      {{if and .Count.Unhealthy .UnhealthyURL}}<span class="sr-only"> items, show filtered list</span></a>{{end}}
+    </li>
+    <li><strong class="score-value ink-pending">{{.Count.Pending}}</strong><span class="score-label">Pending</span></li>
+  </ul>
+{{end}}
+
+{{define "live-summary"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<noscript><meta http-equiv="refresh" content="60"></noscript>
+<title>Live health summary · Argus</title>
+{{template "styles"}}
+<script src="/?panel=live-script" defer></script>
+</head>
+<body class="summary-document">
+{{template "live-health" .}}
+</body>
+</html>{{end}}
+
+{{define "live-health"}}
+<main id="live-health" class="hero {{.Tone}}">
+  <div>
+    <h1>{{.Headline}}</h1>
+    <p class="snapshot">Updated {{template "time" .AsOf}}</p>
+    <p class="subtle">{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}<span id="live-retry" role="status"></span></p>
+  </div>
+  {{template "scoreboard" .}}
+</main>
+{{end}}
+
+{{define "home"}}{{template "head" .Header}}
+{{if .LiveSummary}}
+<section class="live-summary" aria-labelledby="overview-title">
+  <div class="summary-toolbar">
+    <div><h1 id="overview-title">Live health summary</h1><p class="refresh-state live">Updates every 60 seconds</p></div>
+    <div class="refresh-controls">
+      <a href="{{.RefreshToggle}}">Pause live summary</a>
+      <a href="{{.RefreshNow}}">Refresh details</a>
+    </div>
+  </div>
+  <iframe class="summary-frame" src="/?panel=live-summary" title="Live health summary" tabindex="-1"></iframe>
+  <p class="snapshot">Details captured {{template "time" .AsOf}} <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
 </section>
-{{if not .HistoryAvailable}}<p>Availability history is unavailable.</p>{{end}}
-{{if .Truncated}}<p>More monitored items exist.</p>{{end}}
-{{range .Groups}}
-<section>
-<h2>{{.Name}}</h2>
-<div class="scroll"><table>
-<thead><tr><th scope="col">Item</th><th scope="col">Verdict</th><th scope="col">Failing dimensions</th>
-<th scope="col">Last 7 days</th><th scope="col">Availability</th><th scope="col">Last latency</th></tr></thead>
-<tbody>{{range .Items}}<tr>
-<th scope="row">{{template "item-link" .}}</th>
-<td>{{if .Healthy}}Healthy{{else if .ObservedAt.IsZero}}Pending{{else}}Unhealthy{{end}}
-  {{with .BlockedBy}}<br>blocked by {{.}}{{end}}{{if .Muted}}<br>muted{{end}}{{if .Maintenance}}<br>maintenance{{end}}
-  {{if .IncidentID}}<br><a href="/?incident={{.IncidentID}}">{{.IncidentState}}</a>{{end}}</td>
-<td>{{range .Failures}}<div>{{.Dimension}} · {{.Reason}} since <time class="nowrap">{{utc .Since}}</time></div>{{else}}—{{end}}</td>
-<td><div class="strip">{{range .Days}}<span class="{{dayState .}}" aria-label="{{dayState .}}" title="{{dayState .}}" role="img"></span>{{end}}</div></td>
-<td>{{if .Uptime}}{{printf "%.2f%%" (percent .Uptime)}}{{else}}Unknown{{end}}</td>
-<td>{{if .LastLatencyMS}}{{ms .LastLatencyMS}}{{else}}—{{end}}</td>
-</tr>{{end}}</tbody>
-</table></div>
+{{else}}
+<section class="hero {{.Tone}}" aria-labelledby="overview-title">
+  <div>
+    <h1 id="overview-title">{{.Headline}}</h1>
+    <p class="snapshot">Snapshot taken {{template "time" .AsOf}}</p>
+    <div class="refresh-controls">
+      <a href="{{.RefreshToggle}}">Enable live summary</a>
+      <a href="{{.RefreshNow}}">Refresh now</a>
+    </div>
+  </div>
+  {{template "scoreboard" .}}
 </section>
 {{end}}
-<section id="notifications">
-<h2>Notifications · last 7 days</h2>
-{{if not .Notifications.Available}}<p>Notification history is unavailable.</p>
-{{else if not .Notifications.Entries}}<p>No notifications in this period.</p>
-{{else}}<div class="scroll"><table>
-<thead><tr><th scope="col">Time</th><th scope="col">Kind</th><th scope="col">Outcome</th><th scope="col">Incidents</th></tr></thead>
-<tbody>{{range .Notifications.Entries}}<tr><td class="nowrap">{{utc .At}}</td><td>{{.Kind}}</td><td>{{.Outcome}}</td>
-<td>{{range .IncidentIDs}}<a href="/?incident={{.}}">#{{.}}</a> {{else}}—{{end}}</td></tr>{{end}}</tbody>
-</table></div>{{end}}
-{{if .Notifications.NextBefore}}<p><a href="/?before={{.Notifications.NextBefore}}&amp;limit={{.Limit}}#notifications">Older notifications</a></p>{{end}}
+
+<div class="overview-panels">
+  <section class="panel" id="incidents" aria-labelledby="incidents-title" tabindex="-1">
+    <h2 id="incidents-title">Open incidents{{if .Open}} <span class="count">{{len .Open}}</span>{{end}}</h2>
+    {{if .Open}}
+    <ul class="event-list" role="list">
+      {{range .Open}}
+      <li>
+        <div class="event-heading">
+          <a class="item-name" href="{{incidentURL .ID $.ViewURL "incidents" ""}}">{{.Key.String}}</a>
+          <span class="pill incident-{{.State}}">{{label .State}}</span>
+        </div>
+        <div class="meta"><span>Started {{template "time" .Started}}</span>{{template "incident-suppression" .Suppression}}</div>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}<p class="empty">No open incidents.</p>{{end}}
+    {{if .OpenTruncated}}<p class="subtle">The incident snapshot reached its display limit.</p>{{end}}
+  </section>
+
+  <section class="panel" id="suppressions" aria-labelledby="suppressions-title" tabindex="-1">
+    <h2 id="suppressions-title">Suppressions and maintenance</h2>
+    {{if .Maintenance}}
+    <ul class="event-list" role="list">
+      {{range .Maintenance}}<li>
+        <strong>{{.Name}}</strong>
+        <div class="subtle">Active from {{template "time" .StartsAt}} until {{template "time" .EndsAt}}</div>
+      </li>{{end}}
+    </ul>
+    {{end}}
+    {{if .Suppressed}}
+    <details class="suppressions"{{if .OpenSuppressions}} open{{end}}>
+      <summary>{{template "suppression-count" .Suppressed}}</summary>
+      <ul class="event-list" role="list">
+        {{range .Suppressed}}
+        {{$id := rowID .ItemKey "suppressed"}}
+        <li id="{{$id}}" tabindex="-1">
+          {{$name := itemName .ItemKey}}
+          {{with itemURL .ItemKey $.ViewURL "suppressions" $id}}<a href="{{.}}">{{$name}}</a>{{else}}<strong>{{$name}}</strong>{{end}}
+          <div class="meta">{{with .BlockedBy}}<span>Blocked by {{.}}</span>{{end}}{{if .Muted}}<span>Muted</span>{{end}}</div>
+        </li>
+        {{end}}
+      </ul>
+    </details>
+    {{else if not .Maintenance}}<p class="empty">No active suppressions or maintenance.</p>{{end}}
+  </section>
+</div>
+
+<section class="section" id="monitored" aria-labelledby="monitored-title" tabindex="-1">
+  <div class="section-heading">
+    <h2 id="monitored-title">Monitored items</h2>
+    {{if .Filtered}}<p class="subtle">Showing {{.Shown}} of {{.Count.Total}} items</p>
+    {{else if .Count.Total}}<p class="subtle">{{.Count.Total}} items across {{len .Groups}} {{if eq (len .Groups) 1}}group{{else}}groups{{end}}</p>{{end}}
+  </div>
+  {{if .Truncated}}<p class="notice">Only the first {{.Count.Total}} monitored items are listed. Filters apply to these items.</p>{{end}}
+  {{if not .HistoryAvailable}}<p class="notice">Availability history is unavailable. Current verdicts are shown below.</p>{{end}}
+  {{if or .Count.Total .Filtered}}
+  <form class="filters" method="get" action="/#monitored">
+    {{with .View.Get "refresh"}}<input type="hidden" name="refresh" value="{{.}}">{{end}}
+    {{with .View.Get "limit"}}<input type="hidden" name="limit" value="{{.}}">{{end}}
+    {{with .View.Get "before"}}<input type="hidden" name="before" value="{{.}}">{{end}}
+    <div class="field"><label for="search">Find an item</label>
+      <input id="search" type="search" name="q" value="{{.Search}}" placeholder="Item or group name">
+    </div>
+    <div class="field"><label for="verdict">Verdict</label>
+      <select id="verdict" name="verdict">
+        <option value=""{{if eq .Filter ""}} selected{{end}}>All verdicts</option>
+        <option value="unhealthy"{{if eq .Filter "unhealthy"}} selected{{end}}>Unhealthy</option>
+        <option value="pending"{{if eq .Filter "pending"}} selected{{end}}>Pending</option>
+        <option value="healthy"{{if eq .Filter "healthy"}} selected{{end}}>Healthy</option>
+      </select>
+    </div>
+    <button type="submit">Apply filters</button>
+    {{if .Filtered}}<a class="action-link" href="{{.ClearFilters}}">Clear filters</a>{{end}}
+  </form>
+  {{end}}
+  {{if and .Groups .HistoryAvailable}}
+  <div class="history-key">
+    <span><b>7-day availability</b> covers observed time.</span>
+    <span><i class="bar healthy" aria-hidden="true"></i> Healthy</span>
+    <span><i class="bar failed" aria-hidden="true"></i> Had failures</span>
+    <span><i class="bar unknown" aria-hidden="true"></i> No data</span>
+  </div>
+  {{end}}
+  {{range .Groups}}
+  <section class="group">
+    <div class="group-heading">
+      <h3>{{.Name}}</h3>
+      <p class="meta">
+        <span>{{.Count.Total}} {{if eq .Count.Total 1}}item{{else}}items{{end}}</span>
+        {{if .Count.Unhealthy}}<span class="ink-unhealthy">{{.Count.Unhealthy}} unhealthy</span>{{end}}
+        {{if .Count.Pending}}<span class="ink-pending">{{.Count.Pending}} pending</span>{{end}}
+      </p>
+    </div>
+    <div class="check-grid column-headings" aria-hidden="true">
+      <span>Item</span><span>Current verdict</span><span>7-day availability</span><span>Last latency</span>
+    </div>
+    <ul class="check-list" role="list">
+    {{range .Items}}
+      {{$id := rowID .ItemKey "check"}}
+      <li class="check-grid check-row {{.Verdict.Class}}" id="{{$id}}" tabindex="-1">
+        <div>
+          {{$name := .Item}}{{if not $name}}{{$name = .Collection}}{{end}}
+          {{with itemURL .ItemKey $.ViewURL "monitored" $id}}
+            <a class="item-name" href="{{.}}">{{$name}}</a>
+          {{else}}<strong class="item-name">{{$name}}</strong>{{end}}
+          {{if .Item}}<div class="item-path">{{.Collection}}</div>{{end}}
+        </div>
+        <div class="check-verdict">
+          <span class="pill {{.Verdict.Class}}">{{.Verdict.Label}}</span>
+          {{if .IncidentID}}<a class="incident-ref" href="{{incidentURL .IncidentID $.ViewURL "monitored" $id}}">Incident <span>({{label .IncidentState}})</span></a>{{end}}
+          {{if or .BlockedBy .Muted .Maintenance}}<div class="meta row-meta">{{template "item-suppression" .}}</div>{{end}}
+          {{if eq .Verdict.Class "unhealthy"}}{{template "current-failures" .Failures}}{{end}}
+        </div>
+        <div class="check-history">
+          <span class="mobile-label" {{if .Uptime}}aria-hidden="true"{{end}}>7-day availability </span>
+          {{if .Uptime}}
+          {{$description := printf "Seven-day availability for %s, %s, %s. Daily breakdown" (itemName .ItemKey) (percent .Uptime) (observed .ObservedSeconds)}}
+          <details class="history"{{if eq $.Focus $id}} open{{end}}>
+            <summary aria-label="{{$description}}">{{template "availability-summary" .}}</summary>
+            <div class="history-days">
+              <p>Daily intervals (UTC)</p>
+              <ol role="list">{{range $i, $day := .Days}}
+                {{with index $.Bands $i}}<li>
+                  <span><time datetime="{{iso .Start}}">{{bandTime .Start}}</time> to <time datetime="{{iso .End}}">{{bandTime .End}}</time></span>
+                  <span class="day-result"><i class="bar {{dayState $day}}" aria-hidden="true"></i>{{dayLabel $day}}</span>
+                  {{if $day.ObservedSeconds}}<span class="coverage">{{observed $day.ObservedSeconds}}</span>{{end}}
+                </li>{{end}}
+              {{end}}</ol>
+            </div>
+          </details>
+          {{else}}<span class="subtle">{{if $.HistoryAvailable}}No data{{else}}Unavailable{{end}}</span>{{end}}
+        </div>
+        <div class="check-latency"><span class="mobile-label">Last latency </span>
+          {{if .LastLatencyMS}}<span class="number">{{ms .LastLatencyMS}}</span>{{else}}<span class="subtle">—<span class="sr-only"> not measured</span></span>{{end}}
+        </div>
+      </li>
+    {{end}}
+    </ul>
+  </section>
+  {{else}}
+  <p class="panel empty">
+    {{if .Filtered}}No monitored items match these filters.{{else}}There are no checks to show.{{end}}
+  </p>
+  {{end}}
+  {{if gt .Shown 12}}
+  <p class="inventory-footer"><a class="action-link" href="{{.Header.SectionURL "monitored"}}">Back to filters</a></p>
+  {{end}}
+</section>
+
+<section class="section" id="notifications" aria-labelledby="notifications-title" tabindex="-1">
+  <div class="section-heading">
+    <h2 id="notifications-title">Notifications</h2>
+    <p class="subtle">Last 7 days</p>
+  </div>
+  {{if not .Notifications.Available}}<p class="panel empty">Notification history is unavailable.</p>
+  {{else if not .Notifications.Entries}}<p class="panel empty">No notifications in this period.</p>
+  {{else}}<div class="record-list">
+    <div class="record-grid column-headings" aria-hidden="true"><span>Time (UTC)</span><span>Event</span><span>Outcome</span><span>Affected items</span></div>
+    <ul role="list">
+    {{range .Notifications.Entries}}<li class="record-grid record-row">
+      <div class="record-time"><span class="sr-only">Time </span>{{template "time" .At}}</div>
+      <div><span class="mobile-label">Event </span>{{label .Kind}}</div>
+      <div><span class="mobile-label">Outcome </span>{{outcome .Outcome}}</div>
+      <div class="incident-links"><span class="mobile-label">Affected items </span>
+        {{range $id := .IncidentIDs}}{{$subject := index $.Notifications.Subjects $id}}
+        <a href="{{incidentURL $id $.ViewURL "notifications" ""}}" aria-label="{{if $subject.Collection}}{{itemName $subject}}, {{end}}Incident #{{$id}}">{{if $subject.Collection}}{{itemName $subject}}{{else}}Incident #{{$id}}{{end}}</a>
+        {{else}}<span class="subtle">—<span class="sr-only"> No linked incidents</span></span>{{end}}</div>
+    </li>{{end}}
+    </ul>
+  </div>{{end}}
+  {{if or .LatestNotifications .OlderNotifications}}
+  <nav class="pagination" aria-label="Notification pages">
+    {{with .LatestNotifications}}<a class="action-link" href="{{.}}">Latest notifications</a>{{end}}
+    {{with .OlderNotifications}}<a class="action-link" href="{{.}}">Older notifications</a>{{end}}
+  </nav>
+  {{end}}
 </section>
 {{template "foot"}}{{end}}
-{{define "item"}}{{template "head"}}
-<p><a href="/">Argus status</a></p>
-<h1>{{template "item-name" .}}</h1>
-<h2>Sample history · last 7 days</h2>
-{{if not .Available}}<p>Sample history is unavailable.</p>
-{{else if not .Samples}}<p>No samples in this period.</p>
-{{else}}<div class="scroll"><table>
-<thead><tr><th scope="col">Completed</th><th scope="col">Verdict</th><th scope="col">Failing dimensions</th><th scope="col">Latency</th></tr></thead>
-<tbody>{{range .Samples}}<tr><td class="nowrap">{{utc .EndedAt}}</td><td>{{if .Healthy}}Healthy{{else}}Unhealthy{{end}}</td>
-<td>{{range $dimension, $reason := .Failures}}<div>{{$dimension}} · {{$reason}}</div>{{else}}—{{end}}</td>
-<td>{{if .LatencyMS}}{{ms .LatencyMS}}{{else}}—{{end}}</td></tr>{{end}}</tbody>
-</table></div>{{end}}
-{{if .NextBefore}}<p><a href="?before={{.NextBefore}}&amp;limit={{.Limit}}">Older samples</a></p>{{end}}
+
+{{define "item"}}{{template "head" .Header}}
+<a class="back-link" href="{{.Return.URL}}">{{.Return.Label}}</a>
+<header class="detail-heading">
+  <h1>{{if .Item}}{{.Item}}{{else}}{{.Collection}}{{end}}</h1>
+  {{if .Item}}<p class="item-path">{{.Collection}}</p>{{end}}
+</header>
+{{with .Current}}
+<dl class="panel item-current" aria-label="Current check and availability">
+  <div>
+    <dt>Current verdict</dt><dd><span class="pill {{.Verdict.Class}}">{{.Verdict.Label}}</span></dd>
+    {{if or .BlockedBy .Muted .Maintenance}}<dd class="meta">{{template "item-suppression" .}}</dd>{{end}}
+  </div>
+  <div><dt>7-day availability</dt><dd>
+    {{if .Uptime}}<strong>{{percent .Uptime}}</strong> <span class="coverage">{{observed .ObservedSeconds}}</span>
+    {{else}}<span class="subtle">{{if $.CoverageAvailable}}No recorded coverage{{else}}History unavailable{{end}}</span>{{end}}
+  </dd></div>
+  {{if .IncidentID}}
+  <div><dt>Open incident</dt><dd><a href="{{incidentURL .IncidentID $.Return.Base $.Return.Section $.Return.Focus}}">{{label .IncidentState}} incident</a></dd></div>
+  {{end}}
+  {{if eq .Verdict.Class "unhealthy"}}
+  <div class="item-current-failures"><dt>Failing dimensions</dt><dd>{{template "current-failures" .Failures}}</dd></div>
+  {{end}}
+</dl>
+{{end}}
+<section id="samples" aria-labelledby="samples-title" tabindex="-1">
+  <div class="section-heading">
+    <h2 id="samples-title">Sample history</h2>
+    <p class="subtle">Last 7 days</p>
+  </div>
+  {{if not .Available}}<p class="panel empty">Sample history is unavailable.</p>
+  {{else if not .Samples}}<p class="panel empty">No samples in this period.</p>
+  {{else}}<div class="record-list">
+    <div class="record-grid sample-grid column-headings" aria-hidden="true"><span>Completed (UTC)</span><span>Verdict</span><span>Failing dimensions</span><span>Latency</span></div>
+    <ul role="list">
+    {{range .Samples}}<li class="record-grid sample-grid record-row">
+      <div class="record-time"><span class="sr-only">Completed </span>{{template "time" .EndedAt}}</div>
+      <div><span class="sr-only">Verdict </span>{{if .Healthy}}<span class="pill healthy">Healthy</span>{{else}}<span class="pill unhealthy">Unhealthy</span>{{end}}</div>
+      <div class="sample-failures">{{if .Failures}}<span class="mobile-label">Failing dimensions </span>
+        <ul class="failures" role="list">{{range $dimension, $reason := .Failures}}<li><strong>{{$dimension}}</strong> <code>{{$reason}}</code></li>{{end}}</ul>
+        {{else}}<span class="subtle desktop-only">—<span class="sr-only"> No failing dimensions</span></span>{{end}}</div>
+      <div class="sample-latency"><span class="mobile-label">Latency </span>
+        {{if .LatencyMS}}<span class="number">{{ms .LatencyMS}}</span>{{else}}<span class="subtle">—<span class="sr-only"> not measured</span></span>{{end}}</div>
+    </li>{{end}}
+    </ul>
+  </div>{{end}}
+  {{if or .Latest .Older}}
+  <nav class="pagination" aria-label="Sample history pages">
+    {{with .Latest}}<a class="action-link" href="{{.}}">Latest samples</a>{{end}}
+    {{with .Older}}<a class="action-link" href="{{.}}">Older samples</a>{{end}}
+  </nav>
+  {{end}}
+</section>
 {{template "foot"}}{{end}}
-{{define "incident"}}{{template "head"}}
-<p><a href="/">Argus status</a></p>
-<h1>Incident #{{.ID}}</h1>
-<p>{{template "incident-summary" .}}{{if not .Closed.IsZero}} · closed {{utc .Closed}}{{end}}</p>
-<ul>{{range .Failures}}<li>{{.Dimension}} · {{.Reason}}{{range .Items}} · {{.}}{{end}}</li>{{end}}</ul>
-<p>Delivery · {{.Mode}}{{if .Queued}} · queued{{end}}
-{{if not .Real.At.IsZero}} · last sent {{utc .Real.At}}{{end}}
-{{if .Real.Error}} · delivery failed{{end}}
-{{if not .Shadow.At.IsZero}} · last shadow delivery {{utc .Shadow.At}}{{end}}</p>
+
+{{define "incident"}}{{template "head" .Header}}
+<a class="back-link" href="{{.Return.URL}}">{{.Return.Label}}</a>
+<header class="detail-heading">
+  <h1>{{if .Item}}{{.Item}}{{else}}{{.Collection}}{{end}}</h1>
+  {{if .Item}}<p class="item-path">{{.Collection}}</p>{{end}}
+  <p class="incident-meta"><span>Incident #{{.ID}}</span><span class="pill incident-{{.State}}">{{label .State}}</span>
+    {{if .SubjectURL}}<a href="{{.SubjectURL}}">Sample history</a>{{end}}
+  </p>
+</header>
+<div class="incident-panels">
+  <section class="panel">
+    <h2>Timeline</h2>
+    <dl class="key-values">
+      <div><dt>Started</dt><dd>{{template "time" .Started}}</dd></div>
+      {{if not .Fired.IsZero}}<div><dt>Fired</dt><dd>{{template "time" .Fired}}</dd></div>{{end}}
+      {{if not .Closed.IsZero}}<div><dt>Closed</dt><dd>{{template "time" .Closed}}</dd></div>{{end}}
+    </dl>
+    {{if or .Suppression.Gate .Suppression.Collection (not .Suppression.MaintenanceSince.IsZero) (not .Suppression.MuteSince.IsZero)}}
+    <p class="meta">{{template "incident-suppression" .Suppression}}</p>
+    {{end}}
+  </section>
+  <section class="panel">
+    <h2>Notification delivery</h2>
+    <dl class="key-values">
+      <div><dt>Mode</dt><dd>{{mode .Mode}}</dd></div>
+      {{if .Queued}}<div><dt>Queue</dt><dd>Awaiting delivery</dd></div>{{end}}
+      {{if .Real.Error}}<div><dt>Live delivery</dt><dd class="ink-unhealthy">Delivery failed</dd></div>{{end}}
+      {{if not .Real.At.IsZero}}<div><dt>{{if .Real.Error}}Last live attempt{{else}}Last live delivery{{end}}</dt><dd>{{template "time" .Real.At}}</dd></div>{{end}}
+      {{if not .Shadow.At.IsZero}}<div><dt>Last shadow delivery</dt><dd>{{template "time" .Shadow.At}}</dd></div>{{end}}
+    </dl>
+  </section>
+</div>
+<section class="section">
+  <div class="section-heading"><h2>Failing dimensions</h2></div>
+  {{if .Failures}}
+  <div class="panel"><ul class="event-list incident-failures" role="list">
+    {{range .Failures}}<li>
+      <strong>{{.Dimension}}</strong> <code>{{.Reason}}</code>
+      {{if .Items}}{{if or (ne (len .Items) 1) (ne (index .Items 0) $.Item)}}
+      <p class="meta">{{range .Items}}<span>{{.}}</span>{{end}}</p>{{end}}{{end}}
+    </li>{{end}}
+  </ul></div>
+  {{else}}<p class="panel empty">No failing dimensions recorded.</p>{{end}}
+</section>
+{{template "foot"}}{{end}}
+
+{{define "error"}}{{template "head" .Header}}
+<section class="panel error-panel">
+  <h1>{{.Title}}</h1>
+  <p>{{.Detail}}</p>
+  <a class="action-link" href="/">Return to status overview</a>
+</section>
 {{template "foot"}}{{end}}
