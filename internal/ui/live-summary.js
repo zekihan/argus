@@ -6,13 +6,27 @@ const staleAfter = 2 * refreshInterval;
 const refreshStatus = document.getElementById("live-refresh-status");
 const refreshLink = document.getElementById("refresh-details");
 const liveAnnouncement = document.getElementById("live-announcement");
-const detailLabel = document.getElementById("detail-snapshot-label");
-const detailCounts = document.getElementById("live-health").dataset.healthCounts;
+const detailsLabels = document.querySelectorAll("[data-detail-label]");
+const summary = document.getElementById("live-health");
+const heading = summary.querySelector("h2");
+const timeLabel = summary.querySelector(".snapshot-label");
+const time = summary.querySelector("time");
+const openPrefix = summary.querySelector(".open-count-label");
+const openCount = summary.querySelector(".open-count");
+const scoreboard = summary.querySelector(".scoreboard");
+const counters = {
+  healthy: scoreboard.querySelector(".ink-healthy"),
+  unhealthy: scoreboard.querySelector(".ink-unhealthy"),
+  pending: scoreboard.querySelector(".ink-pending"),
+};
+const tones = ["healthy", "unhealthy", "pending", "unknown"];
+const detailsTime = Date.parse(time.dateTime);
 
 let lastUpdate = Date.now();
 let staleTimer;
 let refreshTimer;
 let refreshing = false;
+let olderDetails = false;
 
 function showRefreshStatus(message, live, announce) {
   if (refreshStatus.textContent !== message) {
@@ -23,15 +37,22 @@ function showRefreshStatus(message, live, announce) {
   refreshStatus.classList.toggle("delayed", !live);
 }
 
+function showDetailsAge(label, older) {
+  for (const element of detailsLabels) {
+    if (element.textContent !== label) element.textContent = label;
+    element.classList.toggle("delayed", older);
+  }
+}
+
 function markSummaryStale() {
-  const summary = document.getElementById("live-health");
   if (summary.classList.contains("stale")) return;
 
   summary.classList.add("stale");
-  summary.querySelector("h2").textContent = "Current status unknown";
-  summary.querySelector(".snapshot-label").textContent = "Last updated";
-  summary.querySelector(".open-count-label").textContent = "Last reported ";
-  summary.querySelector(".scoreboard").setAttribute("aria-label", "Last reported monitored items by verdict");
+  heading.textContent = "Current status unknown";
+  timeLabel.textContent = "Last updated";
+  openPrefix.textContent = "Last reported ";
+  scoreboard.setAttribute("aria-label", "Last reported monitored items by verdict");
+  showDetailsAge("Last known details", true);
   refreshLink.textContent = "Reload dashboard";
   showRefreshStatus("Live summary is stale. Retrying", false, true);
 }
@@ -41,44 +62,57 @@ function scheduleStaleStatus() {
   staleTimer = setTimeout(markSummaryStale, staleAfter);
 }
 
-function replaceSummary(summary) {
-  const current = document.getElementById("live-health");
-  const previous = current.querySelector("h2").textContent;
-  const headline = summary.querySelector("h2").textContent;
+function updateSummary(next) {
+  const previous = heading.textContent;
   const restored = refreshStatus.classList.contains("delayed");
-  current.replaceWith(summary);
+  const open = `${next.open}${next.openTruncated ? "+" : ""} open ${next.open === 1 && !next.openTruncated ? "incident" : "incidents"}`;
+  let countsChanged = openCount.textContent !== open;
+  for (const [verdict, element] of Object.entries(counters)) {
+    const value = String(next[verdict]);
+    if (element.textContent !== value) {
+      countsChanged = true;
+      element.textContent = value;
+    }
+  }
+  heading.textContent = next.headline;
+  time.dateTime = next.asOf;
+  time.textContent = next.updated;
+  timeLabel.textContent = "Updated";
+  openPrefix.textContent = "";
+  openCount.textContent = open;
+  scoreboard.setAttribute("aria-label", "Monitored items by verdict");
+  summary.classList.remove("stale", ...tones);
+  summary.classList.add(next.tone);
   lastUpdate = Date.now();
   scheduleStaleStatus();
 
-  if (summary.dataset.healthCounts !== detailCounts) {
-    detailLabel.textContent = "Older details";
-    detailLabel.classList.add("delayed");
-  }
+  const detailsBecameOlder = !olderDetails && (countsChanged || Date.parse(next.asOf) > detailsTime);
+  olderDetails ||= detailsBecameOlder;
+  showDetailsAge(olderDetails ? "Older details" : "Details captured", olderDetails);
   refreshLink.textContent = "Refresh details";
   showRefreshStatus("Updates every 60 seconds", true, false);
-  if (headline !== previous) {
-    liveAnnouncement.textContent = headline;
+  if (next.headline !== previous) {
+    liveAnnouncement.textContent = next.headline;
+  } else if (countsChanged) {
+    liveAnnouncement.textContent = `${next.healthy} healthy, ${next.unhealthy} unhealthy, ${next.pending} pending, ${open}.`;
   } else if (restored) {
     liveAnnouncement.textContent = "Live updates resumed";
+  } else if (detailsBecameOlder) {
+    liveAnnouncement.textContent = "A newer summary is available. Refresh details to update the snapshot.";
   }
 }
 
-function parseSummary(html) {
-  const parsed = new DOMParser().parseFromString(html, "text/html");
-  const summary = parsed.getElementById("live-health");
-  if (!summary?.dataset.healthCounts || !summary.querySelector("h2")?.textContent.trim() ||
-      !summary.querySelector(".snapshot-label") || !summary.querySelector(".open-count-label")) {
+function validateSummary(value) {
+  if (!value || typeof value.asOf !== "string" || !Number.isFinite(Date.parse(value.asOf)) ||
+      typeof value.updated !== "string" || !value.updated.trim() ||
+      typeof value.headline !== "string" || !value.headline.trim() ||
+      !tones.includes(value.tone) || typeof value.openTruncated !== "boolean" ||
+      [value.healthy, value.unhealthy, value.pending, value.open].some(
+        count => !Number.isSafeInteger(count) || count < 0,
+      )) {
     throw new Error("Live summary incomplete");
   }
-
-  const time = summary.querySelector("time[datetime]");
-  const counters = [...summary.querySelectorAll(".scoreboard .score-value")];
-  if (!Number.isFinite(Date.parse(time?.dateTime)) || counters.length !== 3 ||
-      counters.some(counter => !/^\d+$/.test(counter.textContent.trim())) ||
-      summary.querySelectorAll(".scoreboard .score-label").length !== 3) {
-    throw new Error("Live summary measurements missing");
-  }
-  return summary;
+  return value;
 }
 
 async function refreshSummary() {
@@ -94,9 +128,11 @@ async function refreshSummary() {
       cache: "no-store",
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error("Live summary unavailable");
+    if (!response.ok || response.headers.get("Content-Type")?.split(";")[0] !== "application/json") {
+      throw new Error("Live summary unavailable");
+    }
 
-    replaceSummary(parseSummary(await response.text()));
+    updateSummary(validateSummary(await response.json()));
   } catch {
     if (Date.now() - lastUpdate >= staleAfter) {
       markSummaryStale();

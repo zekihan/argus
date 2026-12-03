@@ -69,6 +69,11 @@ func (s *Source) Refresh(ctx context.Context, now time.Time) Snapshot {
 	return s.snapshot(ctx, now, true)
 }
 
+// Current reads the latest verdicts directly from the alert engine.
+func (s *Source) Current(now time.Time) alert.Status {
+	return s.engine.Status(now, maxItems)
+}
+
 func (s *Source) snapshot(ctx context.Context, now time.Time, force bool) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,7 +84,7 @@ func (s *Source) snapshot(ctx context.Context, now time.Time, force bool) Snapsh
 			return s.cached
 		}
 	}
-	current := s.engine.Status(now, maxItems)
+	current := s.Current(now)
 	summary := Summary{
 		AsOf:      now.UTC(),
 		Items:     make([]Row, len(current.Items)),

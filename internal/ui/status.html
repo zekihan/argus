@@ -26,6 +26,13 @@
 
 {{define "time"}}<time datetime="{{iso .}}">{{utc .}}</time>{{end}}
 
+{{define "section-snapshot"}}
+<p class="snapshot section-snapshot">
+  <span><span data-detail-label>Details captured</span> {{template "time" .AsOf}}</span>
+  <a href="{{.RefreshURL}}">Refresh snapshot</a>
+</p>
+{{end}}
+
 {{define "availability-summary"}}
   <span class="history-top">
     <span class="strip" aria-hidden="true">
@@ -71,11 +78,11 @@
 {{end}}
 
 {{define "live-health"}}
-<div id="live-health" class="hero {{.Tone}}" data-health-counts="{{.Count.Healthy}}/{{.Count.Unhealthy}}/{{.Count.Pending}}/{{.OpenCount}}/{{.Truncated}}/{{.OpenTruncated}}">
+<div id="live-health" class="hero {{.Tone}}">
   <div>
     <h2>{{.Headline}}</h2>
     <p class="snapshot"><span class="snapshot-label">Updated</span> {{template "time" .AsOf}}</p>
-    <p class="subtle"><span class="open-count-label"></span>{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}</p>
+    <p class="subtle"><span class="open-count-label"></span><span class="open-count">{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}</span></p>
   </div>
   {{template "scoreboard" .}}
 </div>
@@ -93,7 +100,7 @@
   </div>
   <p class="sr-only" id="live-announcement" role="status"></p>
   {{template "live-health" .LiveHealth}}
-  <p class="snapshot"><span><span id="detail-snapshot-label">Details captured</span> {{template "time" .AsOf}}</span> <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
+  <p class="snapshot"><span><span id="detail-snapshot-label" data-detail-label>Details captured</span> {{template "time" .AsOf}}</span> <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
 </section>
 {{else}}
 <section class="hero {{.Tone}}" aria-labelledby="overview-title">
@@ -112,6 +119,7 @@
 <div class="overview-panels">
   <section class="panel" id="incidents" aria-labelledby="incidents-title" tabindex="-1">
     <h2 id="incidents-title">Open incidents{{if .Open}} <span class="count">{{len .Open}}</span>{{end}}</h2>
+    {{if .LiveSummary}}{{template "section-snapshot" (.SectionSnapshot "incidents")}}{{end}}
     {{if .Open}}
     <ul class="event-list" role="list">
       {{range .Open}}
@@ -124,12 +132,13 @@
       </li>
       {{end}}
     </ul>
-    {{else}}<p class="empty">No open incidents.</p>{{end}}
+    {{else}}<p class="empty">No open incidents{{if .LiveSummary}} in this snapshot{{end}}.</p>{{end}}
     {{if .OpenTruncated}}<p class="subtle">The incident snapshot reached its display limit.</p>{{end}}
   </section>
 
   <section class="panel" id="suppressions" aria-labelledby="suppressions-title" tabindex="-1">
     <h2 id="suppressions-title">Suppressions and maintenance</h2>
+    {{if .LiveSummary}}{{template "section-snapshot" (.SectionSnapshot "suppressions")}}{{end}}
     {{if .Maintenance}}
     <ul class="event-list" role="list">
       {{range .Maintenance}}<li>
@@ -162,8 +171,9 @@
     {{if .Filtered}}<p class="subtle">Showing {{.Shown}} of {{.Count.Total}} items</p>
     {{else if .Count.Total}}<p class="subtle">{{.Count.Total}} items across {{len .Groups}} {{if eq (len .Groups) 1}}group{{else}}groups{{end}}</p>{{end}}
   </div>
+  {{if .LiveSummary}}{{template "section-snapshot" (.SectionSnapshot "monitored")}}{{end}}
   {{if .Truncated}}<p class="notice">Only the first {{.Count.Total}} monitored items are listed. Filters apply to these items.</p>{{end}}
-  {{if not .HistoryAvailable}}<p class="notice">Availability history is unavailable. Current verdicts are shown below.</p>{{end}}
+  {{if not .HistoryAvailable}}<p class="notice">Availability history is unavailable.</p>{{end}}
   {{if or .Count.Total .Filtered}}
   <form class="filters" method="get" action="/#monitored">
     {{with .View.Get "refresh"}}<input type="hidden" name="refresh" value="{{.}}">{{end}}
@@ -203,7 +213,7 @@
       </p>
     </div>
     <div class="check-grid column-headings" aria-hidden="true">
-      <span>Item</span><span>Current verdict</span><span>7-day availability</span><span>Last latency</span>
+      <span>Item</span><span>Verdict</span><span>7-day availability</span><span>Last latency</span>
     </div>
     <ul class="check-list" role="list">
     {{range .Items}}
@@ -263,6 +273,7 @@
     <h2 id="notifications-title">Notifications</h2>
     <p class="subtle">Last 7 days</p>
   </div>
+  {{if .LiveSummary}}{{template "section-snapshot" (.SectionSnapshot "notifications")}}{{end}}
   {{if not .Notifications.Available}}<p class="panel empty">Notification history is unavailable.</p>
   {{else if not .Notifications.Entries}}<p class="panel empty">No notifications in this period.</p>
   {{else}}<div class="record-list">

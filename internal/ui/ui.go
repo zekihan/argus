@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -23,8 +24,10 @@ import (
 //go:embed status.html styles.html live-summary.js
 var assets embed.FS
 
+const utcLayout = "02 Jan 2006, 15:04:05 UTC"
+
 var page = template.Must(template.New("status").Funcs(template.FuncMap{
-	"utc":         func(t time.Time) string { return t.UTC().Format("02 Jan 2006, 15:04:05 UTC") },
+	"utc":         func(t time.Time) string { return t.UTC().Format(utcLayout) },
 	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"bandTime":    func(t time.Time) string { return t.UTC().Format("02 Jan 15:04") },
 	"itemName":    itemName,
@@ -58,10 +61,7 @@ func (h pageHeader) SectionURL(section string) string {
 	return overviewLocation{Base: h.LinkBase, Section: section}.URL()
 }
 
-const (
-	liveHealthTemplate = "live-health"
-	liveScriptTemplate = "live-summary.js"
-)
+const liveScriptTemplate = "live-summary.js"
 
 func scriptHash() string {
 	script, err := assets.ReadFile(liveScriptTemplate)
@@ -131,11 +131,8 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 		h.incident(w, r, now, selection)
 		return
 	}
-	if query.Get("panel") == liveHealthTemplate {
-		snapshot := h.Source.Refresh(r.Context(), now)
-		incidents := h.Source.OpenIncidents(now)
-		summary := summarizeHealth(snapshot, incidents)
-		render(w, r, http.StatusOK, liveHealthTemplate, &summary)
+	if query.Get("panel") == "live-health" {
+		h.liveHealth(w, r, now)
 		return
 	}
 	pagination, err := status.ParsePage(query)
@@ -162,6 +159,43 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 		return
 	}
 	render(w, r, http.StatusOK, "home", data)
+}
+
+type liveHealthData struct {
+	AsOf          time.Time `json:"asOf"`
+	Updated       string    `json:"updated"`
+	Headline      string    `json:"headline"`
+	Tone          string    `json:"tone"`
+	Healthy       int       `json:"healthy"`
+	Unhealthy     int       `json:"unhealthy"`
+	Pending       int       `json:"pending"`
+	Open          int       `json:"open"`
+	OpenTruncated bool      `json:"openTruncated"`
+}
+
+func (h Handler) liveHealth(w http.ResponseWriter, r *http.Request, now time.Time) {
+	current := h.Source.Current(now)
+	incidents := h.Source.OpenIncidents(now)
+	summary := newHealthSummary(now.UTC(), current.Truncated, incidents)
+	for _, item := range current.Items {
+		summary.Count.add(itemVerdict(item))
+	}
+	body, err := json.Marshal(liveHealthData{
+		AsOf:          summary.AsOf,
+		Updated:       summary.AsOf.Format(utcLayout),
+		Headline:      summary.Headline(),
+		Tone:          summary.Tone(),
+		Healthy:       summary.Count.Healthy,
+		Unhealthy:     summary.Count.Unhealthy,
+		Pending:       summary.Count.Pending,
+		Open:          summary.OpenCount,
+		OpenTruncated: summary.OpenTruncated,
+	})
+	if err != nil {
+		http.Error(w, "response_encoding_error", http.StatusServiceUnavailable)
+		return
+	}
+	replyJSON(w, r, http.StatusOK, string(body))
 }
 
 func (h Handler) item(w http.ResponseWriter, r *http.Request, key store.ItemKey, now time.Time) {

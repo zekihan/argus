@@ -363,11 +363,25 @@ func assertLiveSummary(t *testing.T, handler Handler) {
 	if !closed || !strings.Contains(policy, expected) {
 		t.Error("the policy hash does not match the inline polling script")
 	}
+	const refreshBase = "/?q=LONGHORN&refresh=on&reload=1#"
+	for _, section := range []string{openAlerts, suppressions, monitored, noticeLog} {
+		_, part, _ := strings.Cut(body, `id="`+section+`"`)
+		if got := linkHref(t, part, "Refresh snapshot"); got != refreshBase+section {
+			t.Errorf("snapshot refresh URL for %s: %s", section, got)
+		}
+	}
+	assertLivePoll(t, handler)
+}
+
+func assertLivePoll(t *testing.T, handler Handler) {
+	t.Helper()
 	data := request(t, handler, "/?panel=live-health")
-	if data.Code != http.StatusOK ||
-		!strings.Contains(data.Body.String(), liveHealth) ||
-		strings.Contains(data.Body.String(), "<script") {
-		t.Error("the refresh endpoint must render only the current summary")
+	var summary liveHealthData
+	if data.Code != http.StatusOK || data.Header().Get("Content-Type") != "application/json" ||
+		json.Unmarshal(data.Body.Bytes(), &summary) != nil || summary.AsOf.IsZero() ||
+		summary.Updated != summary.AsOf.Format(utcLayout) || summary.Tone != unhealthyState ||
+		summary.Unhealthy != 2 || summary.Healthy != 0 || summary.Pending != 0 {
+		t.Errorf("invalid live summary: %d %s", data.Code, data.Body)
 	}
 }
 
@@ -410,6 +424,16 @@ func TestExplicitOverviewRefreshUsesLatestCheck(t *testing.T) {
 			sample.StartedAt, sample.EndedAt = now, now.Add(time.Second)
 			sample.Healthy, sample.Failures = false, map[string]string{"network": "timeout"}
 			engine.Observe(t.Context(), store.Batch{Samples: []store.Sample{sample}})
+			poll := request(t, handler, "/?panel=live-health")
+			var summary liveHealthData
+			decodeErr := json.Unmarshal(poll.Body.Bytes(), &summary)
+			if poll.Code != http.StatusOK || decodeErr != nil || summary.Unhealthy != 1 {
+				t.Fatalf("poll reused the cached verdict: %d %s", poll.Code, poll.Body)
+			}
+			cached := request(t, handler, "/")
+			if !strings.Contains(cached.Body.String(), "All monitored items healthy") {
+				t.Error("poll replaced the cached overview snapshot")
+			}
 			page := visit(t, handler, href)
 			if page.Code != http.StatusOK ||
 				!strings.Contains(page.Body.String(), "Some items are unhealthy") {

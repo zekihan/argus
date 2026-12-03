@@ -35,11 +35,11 @@ func (v verdict) Class() string {
 	return [...]string{unhealthyState, pendingState, healthyState}[v]
 }
 
-func itemVerdict(row status.Row) verdict {
+func itemVerdict(item alert.ItemStatus) verdict {
 	switch {
-	case row.Healthy:
+	case item.Healthy:
 		return healthy
-	case row.ObservedAt.IsZero():
+	case item.ObservedAt.IsZero():
 		return pending
 	default:
 		return unhealthy
@@ -92,17 +92,18 @@ type healthSummary struct {
 	UnhealthyURL  string
 }
 
-func summarizeHealth(snapshot status.Snapshot, incidents alert.IncidentList) healthSummary {
-	summary := healthSummary{
-		AsOf:          snapshot.AsOf,
-		Truncated:     snapshot.Truncated,
+func newHealthSummary(asOf time.Time, truncated bool, incidents alert.IncidentList) healthSummary {
+	return healthSummary{
+		AsOf:          asOf,
+		Truncated:     truncated,
 		OpenCount:     len(incidents.Open),
 		OpenTruncated: incidents.Truncated,
 	}
-	for _, row := range snapshot.Items {
-		summary.Count.add(itemVerdict(row))
-	}
-	return summary
+}
+
+type sectionSnapshot struct {
+	AsOf       time.Time
+	RefreshURL string
 }
 
 type overview struct {
@@ -124,6 +125,7 @@ type overview struct {
 	Shown               int
 	RefreshToggle       string
 	RefreshNow          string
+	reloadURL           string
 	ClearFilters        string
 	LatestNotifications string
 	OlderNotifications  string
@@ -137,7 +139,7 @@ func overviewPage(
 ) *overview {
 	view := overviewQuery(query)
 	p := &overview{
-		healthSummary:    summarizeHealth(snapshot, incidents),
+		healthSummary:    newHealthSummary(snapshot.AsOf, snapshot.Truncated, incidents),
 		Header:           pageHeader{Title: "Argus status"},
 		Open:             incidents.Open,
 		Maintenance:      snapshot.Maintenance,
@@ -172,6 +174,10 @@ func (p *overview) LiveHealth() *healthSummary {
 	summary := p.healthSummary
 	summary.UnhealthyURL = ""
 	return &summary
+}
+
+func (p *overview) SectionSnapshot(section string) sectionSnapshot {
+	return sectionSnapshot{AsOf: p.AsOf, RefreshURL: p.reloadURL + "#" + section}
 }
 
 func (p *overview) OpenSuppressions() bool { return sectionForFocus(p.Focus) == suppressions }
@@ -231,7 +237,8 @@ func (p *overview) addItems(items []status.Row) {
 	groupIndexes := make(map[string]int)
 	search := strings.ToLower(p.Search)
 	for _, row := range items {
-		v := itemVerdict(row)
+		v := itemVerdict(row.ItemStatus)
+		p.Count.add(v)
 		if row.BlockedBy != "" || row.Muted {
 			p.Suppressed = append(p.Suppressed, row)
 		}
@@ -264,7 +271,8 @@ func (p *overview) setLinks(reload string) {
 	query := p.View
 	p.ViewURL = pageURL("/", query)
 	// A distinct query forces a new request even when the destination has a fragment.
-	p.RefreshNow = p.refreshLocation(pageURL("/", refreshQuery(query, reload)))
+	p.reloadURL = pageURL("/", refreshQuery(query, reload))
+	p.RefreshNow = p.refreshLocation(p.reloadURL)
 	if p.LiveSummary {
 		p.Header.BrandURL = "/?refresh=on"
 	}
@@ -310,7 +318,7 @@ func (p *overview) refreshLocation(base string) string {
 func currentOverviewItem(snapshot status.Snapshot, key store.ItemKey) *overviewItem {
 	for _, row := range snapshot.Items {
 		if row.ItemKey == key {
-			return &overviewItem{Row: row, Verdict: itemVerdict(row)}
+			return &overviewItem{Row: row, Verdict: itemVerdict(row.ItemStatus)}
 		}
 	}
 	return nil
