@@ -879,10 +879,11 @@ The status page displays names that Gatehouse would reject or normalize as plain
   without a successful update it labels current health unknown. The update script is embedded in
   the live overview and authorized by its content hash. Polls read current verdicts and open
   incidents from the alert engine. A bar keeps the details snapshot time, freshness state and
-  refresh link visible while scrolling. Refreshing keeps the selected section or item in view.
-  During a failed poll that action retries the connection while keeping the captured page open.
-  A newer summary marks details as older, and changes to individual verdicts or open incidents
-  are highlighted even when the totals match. The details are arranged in this order:
+  refresh action visible while scrolling. Refreshing installs a complete snapshot in place and
+  keeps the selected section or item in view. A refresh failure leaves the captured page open
+  and offers a connection retry. A newer summary marks details as older, and changes to individual
+  verdicts or open incidents are highlighted even when the totals match. The details are arranged
+  in this order:
   - open incidents, suppressions and active maintenance first;
   - then each group's items with verdict, failing dimensions with reasons, since when, a 7-day
     strip and availability from the store, and last latency;

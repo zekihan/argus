@@ -97,6 +97,7 @@
 <p class="snapshot details-bar" id="details-bar">
   <span><span id="detail-snapshot-label">Details as of</span> <time datetime="{{iso .AsOf}}" title="{{utc .AsOf}}">{{bandTime .AsOf}} UTC</time></span>
   <a id="refresh-details" href="{{.RefreshNow}}">Refresh details</a>
+  <button id="retry-connection" type="button" hidden>Retry connection</button>
 </p>
 {{else}}
 <section class="hero {{.Tone}}" aria-labelledby="overview-title">
@@ -289,7 +290,7 @@
   </nav>
   {{end}}
 </section>
-{{if .LiveSummary}}<script>{{template "live-summary.js"}}</script>{{end}}
+{{if .LiveSummary}}<script>{{template "live-summary.js"}}</script><template id="live-overview-end"></template>{{end}}
 {{template "foot"}}{{end}}
 
 {{define "item"}}{{template "head" .Header}}

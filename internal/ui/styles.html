@@ -58,8 +58,8 @@
   a:hover { text-decoration-thickness: .14em; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   :root:has(.details-bar) { scroll-padding-block-start: var(--details-bar-height, 3rem); }
-  :target { scroll-margin-block: 1rem; }
-  :is(#monitored, #notifications, #samples):target { min-block-size: calc(100dvh - 4rem); }
+  :is(:target, .refresh-target) { scroll-margin-block: 1rem; }
+  :is(#monitored, #notifications, #samples):is(:target, .refresh-target) { min-block-size: calc(100dvh - 4rem); }
   :is(#incidents, #suppressions, #monitored, #notifications, #samples):focus-visible { outline: none; }
   :is(#incidents, #suppressions, #monitored, #notifications, #samples):focus-visible h2 {
     border-inline-start: 2px solid var(--focus);
@@ -160,7 +160,8 @@
     border-radius: .55rem;
     background: var(--surface);
   }
-  .details-bar a { display: inline-flex; align-items: center; min-block-size: var(--control); }
+  .details-bar :is(a, button):not([hidden]) { display: inline-flex; align-items: center; min-block-size: var(--control); }
+  .details-bar button { padding: 0; border: 0; color: var(--link); background: none; text-decoration: underline; text-underline-offset: .18em; cursor: pointer; }
   .snapshot, .refresh-state { color: var(--muted); font-size: .875rem; }
   .snapshot .delayed, .refresh-state.delayed { color: var(--wait); font-weight: 680; }
   .refresh-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .85rem; margin-block-start: .35rem; }
@@ -289,7 +290,7 @@
   .check-row, .record-row { border-block-start: 1px solid var(--line); font-size: .875rem; }
   .check-row.unhealthy { box-shadow: inset .16rem 0 var(--bad); }
   .check-row:last-child { border-end-start-radius: calc(var(--radius) - 1px); }
-  .check-row:target, .suppressions li:target {
+  :is(.check-row, .suppressions li):is(:target, .refresh-target) {
     background: var(--raised);
     outline: 2px solid var(--focus);
     outline-offset: -2px;

@@ -369,7 +369,9 @@ func assertLiveSummary(t *testing.T, handler Handler) {
 		t.Error("the policy hash does not match the inline polling script")
 	}
 	if strings.Count(body, `id="details-bar"`) != 1 ||
-		strings.Count(body, ">Refresh details</a>") != 1 {
+		strings.Count(body, ">Refresh details</a>") != 1 ||
+		!strings.Contains(body, `id="retry-connection" type="button" hidden`) ||
+		!strings.Contains(body, `<template id="live-overview-end"></template>`) {
 		t.Error("the live overview must render one details snapshot and refresh control")
 	}
 	refresh := linkHref(t, body, "Refresh details")
