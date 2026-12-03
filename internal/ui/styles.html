@@ -393,6 +393,10 @@
   @media (max-width: 19rem) {
     .check-grid, .record-grid, .filters { grid-template-columns: minmax(0, 1fr); }
   }
+  @media (pointer: coarse) {
+    .section-snapshot { align-items: center; }
+    .section-snapshot a { display: inline-flex; align-items: center; min-block-size: 2rem; }
+  }
   @media (forced-colors: active) {
     .pill { border-color: currentColor; }
     .bar { background: CanvasText; }
