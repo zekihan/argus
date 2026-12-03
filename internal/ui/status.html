@@ -26,13 +26,6 @@
 
 {{define "time"}}<time datetime="{{iso .}}">{{utc .}}</time>{{end}}
 
-{{define "section-snapshot"}}
-<p class="snapshot section-snapshot">
-  <span><span data-detail-label>Details captured</span> {{template "time" .AsOf}}</span>
-  <a href="{{.RefreshURL}}" aria-label="Refresh snapshot for {{.Name}}">Refresh snapshot</a>
-</p>
-{{end}}
-
 {{define "availability-summary"}}
   <span class="history-top">
     <span class="strip" aria-hidden="true">
@@ -95,13 +88,16 @@
     <div><h1 id="overview-title">Live health summary</h1><p id="live-refresh-status" class="refresh-state">Summary at page load</p></div>
     <div class="refresh-controls">
       <a href="{{.RefreshToggle}}">Pause live summary</a>
-      <a id="refresh-details" href="{{.RefreshNow}}">Refresh details</a>
+      <a id="unhealthy-shortcut" href="{{.UnhealthyURL}}"{{if not .Count.Unhealthy}} hidden{{end}}>View unhealthy items</a>
     </div>
   </div>
   <p class="sr-only" id="live-announcement" role="status"></p>
   {{template "live-health" .LiveHealth}}
-  <p class="snapshot"><span><span id="detail-snapshot-label" data-detail-label>Details captured</span> {{template "time" .AsOf}}</span> <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
 </section>
+<p class="snapshot details-bar" id="details-bar">
+  <span><span id="detail-snapshot-label">Details as of</span> <time datetime="{{iso .AsOf}}" title="{{utc .AsOf}}">{{bandTime .AsOf}} UTC</time></span>
+  <a id="refresh-details" href="{{.RefreshNow}}">Refresh details</a>
+</p>
 {{else}}
 <section class="hero {{.Tone}}" aria-labelledby="overview-title">
   <div>
@@ -117,9 +113,8 @@
 {{end}}
 
 <div class="overview-panels">
-  <section class="panel" id="incidents" aria-labelledby="incidents-title" tabindex="-1">
+  <section class="panel" id="incidents" aria-labelledby="incidents-title" tabindex="-1" data-detail-section>
     <h2 id="incidents-title">Open incidents{{if .Open}} <span class="count">{{len .Open}}</span>{{end}}</h2>
-    {{if .LiveSummary}}{{template "section-snapshot" (.SnapshotAt "incidents" "open incidents")}}{{end}}
     {{if .Open}}
     <ul class="event-list" role="list">
       {{range .Open}}
@@ -136,9 +131,8 @@
     {{if .OpenTruncated}}<p class="subtle">The incident snapshot reached its display limit.</p>{{end}}
   </section>
 
-  <section class="panel" id="suppressions" aria-labelledby="suppressions-title" tabindex="-1">
+  <section class="panel" id="suppressions" aria-labelledby="suppressions-title" tabindex="-1" data-detail-section>
     <h2 id="suppressions-title">Suppressions and maintenance</h2>
-    {{if .LiveSummary}}{{template "section-snapshot" (.SnapshotAt "suppressions" "suppressions and maintenance")}}{{end}}
     {{if .Maintenance}}
     <ul class="event-list" role="list">
       {{range .Maintenance}}<li>
@@ -157,7 +151,6 @@
           {{$name := itemName .ItemKey}}
           {{with itemURL .ItemKey $.ViewURL "suppressions" $id}}<a href="{{.}}">{{$name}}</a>{{else}}<strong>{{$name}}</strong>{{end}}
           <div class="meta">{{with .BlockedBy}}<span>Blocked by {{.}}</span>{{end}}{{if .Muted}}<span>Muted</span>{{end}}</div>
-          {{if and $.LiveSummary (eq $.Focus $id)}}{{template "section-snapshot" ($.SnapshotAt $id $name)}}{{end}}
         </li>
         {{end}}
       </ul>
@@ -166,13 +159,12 @@
   </section>
 </div>
 
-<section class="section" id="monitored" aria-labelledby="monitored-title" tabindex="-1">
+<section class="section" id="monitored" aria-labelledby="monitored-title" tabindex="-1" data-detail-section>
   <div class="section-heading">
     <h2 id="monitored-title">Monitored items</h2>
     {{if .Filtered}}<p class="subtle">Showing {{.Shown}} of {{.Count.Total}} items</p>
     {{else if .Count.Total}}<p class="subtle">{{.Count.Total}} items across {{len .Groups}} {{if eq (len .Groups) 1}}group{{else}}groups{{end}}</p>{{end}}
   </div>
-  {{if .LiveSummary}}{{template "section-snapshot" (.SnapshotAt "monitored" "monitored items")}}{{end}}
   {{if .Truncated}}<p class="notice">Only the first {{.Count.Total}} monitored items are listed. Filters apply to these items.</p>{{end}}
   {{if not .HistoryAvailable}}<p class="notice">Availability history is unavailable.</p>{{end}}
   {{if or .Count.Total .Filtered}}
@@ -226,7 +218,6 @@
             <a class="item-name" href="{{.}}">{{$name}}</a>
           {{else}}<strong class="item-name">{{$name}}</strong>{{end}}
           {{if .Item}}<div class="item-path">{{.Collection}}</div>{{end}}
-          {{if and $.LiveSummary (eq $.Focus $id)}}{{template "section-snapshot" ($.SnapshotAt $id (itemName .ItemKey))}}{{end}}
         </div>
         <div class="check-verdict">
           <span class="pill {{.Verdict.Class}}">{{.Verdict.Label}}</span>
@@ -270,12 +261,11 @@
   {{end}}
 </section>
 
-<section class="section" id="notifications" aria-labelledby="notifications-title" tabindex="-1">
+<section class="section" id="notifications" aria-labelledby="notifications-title" tabindex="-1" data-detail-section>
   <div class="section-heading">
     <h2 id="notifications-title">Notifications</h2>
     <p class="subtle">Last 7 days</p>
   </div>
-  {{if .LiveSummary}}{{template "section-snapshot" (.SnapshotAt "notifications" "notifications")}}{{end}}
   {{if not .Notifications.Available}}<p class="panel empty">Notification history is unavailable.</p>
   {{else if not .Notifications.Entries}}<p class="panel empty">No notifications in this period.</p>
   {{else}}<div class="record-list">

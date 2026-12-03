@@ -313,10 +313,10 @@ func assertStatusFilters(t *testing.T, handler Handler, key store.ItemKey) {
 	if !strings.Contains(returned.Body.String(), `<details class="history" open>`) {
 		t.Error("returning to an item did not open its daily breakdown")
 	}
-	_, row, _ := strings.Cut(returned.Body.String(), `id="`+focus+`"`)
 	const refreshBase = "/?q=LONGHORN&refresh=on&reload=1&verdict=unhealthy&focus="
-	if href := linkHref(t, row, "Refresh snapshot"); href != refreshBase+focus+"#"+focus {
-		t.Errorf("refreshing the returned row lost its location or filters: %s", href)
+	refresh := linkHref(t, returned.Body.String(), "Refresh details")
+	if refresh != refreshBase+focus+"#"+focus {
+		t.Errorf("refreshing the returned row lost its location or filters: %s", refresh)
 	}
 }
 
@@ -368,12 +368,13 @@ func assertLiveSummary(t *testing.T, handler Handler) {
 	if !closed || !strings.Contains(policy, expected) {
 		t.Error("the policy hash does not match the inline polling script")
 	}
-	const refreshBase = "/?q=LONGHORN&refresh=on&reload=1#"
-	for _, section := range []string{openAlerts, suppressions, monitored, noticeLog} {
-		_, part, _ := strings.Cut(body, `id="`+section+`"`)
-		if got := linkHref(t, part, "Refresh snapshot"); got != refreshBase+section {
-			t.Errorf("snapshot refresh URL for %s: %s", section, got)
-		}
+	if strings.Count(body, `id="details-bar"`) != 1 ||
+		strings.Count(body, ">Refresh details</a>") != 1 {
+		t.Error("the live overview must render one details snapshot and refresh control")
+	}
+	refresh := linkHref(t, body, "Refresh details")
+	if refresh != "/?q=LONGHORN&refresh=on&reload=1#monitored" {
+		t.Errorf("the server-side refresh URL lost the filtered view: %s", refresh)
 	}
 	assertLivePoll(t, handler)
 }

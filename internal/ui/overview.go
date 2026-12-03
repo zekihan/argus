@@ -101,12 +101,6 @@ func newHealthSummary(asOf time.Time, truncated bool, incidents alert.IncidentLi
 	}
 }
 
-type detailSnapshot struct {
-	AsOf       time.Time
-	RefreshURL string
-	Name       string
-}
-
 type overview struct {
 	healthSummary
 
@@ -126,7 +120,6 @@ type overview struct {
 	Shown               int
 	RefreshToggle       string
 	RefreshNow          string
-	reloadURL           string
 	ClearFilters        string
 	LatestNotifications string
 	OlderNotifications  string
@@ -175,14 +168,6 @@ func (p *overview) LiveHealth() *healthSummary {
 	summary := p.healthSummary
 	summary.UnhealthyURL = ""
 	return &summary
-}
-
-func (p *overview) SnapshotAt(anchor, name string) detailSnapshot {
-	link := p.reloadURL + "#" + anchor
-	if sectionForRow(anchor) != "" {
-		link = focusedURL(p.reloadURL, anchor)
-	}
-	return detailSnapshot{AsOf: p.AsOf, RefreshURL: link, Name: name}
 }
 
 func (p *overview) OpenSuppressions() bool { return sectionForFocus(p.Focus) == suppressions }
@@ -276,8 +261,7 @@ func (p *overview) setLinks(reload string) {
 	query := p.View
 	p.ViewURL = pageURL("/", query)
 	// A distinct query forces a new request even when the destination has a fragment.
-	p.reloadURL = pageURL("/", refreshQuery(query, reload))
-	p.RefreshNow = p.refreshLocation(p.reloadURL)
+	p.RefreshNow = p.refreshLocation(pageURL("/", refreshQuery(query, reload)))
 	if p.LiveSummary {
 		p.Header.BrandURL = "/?refresh=on"
 	}

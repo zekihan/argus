@@ -57,6 +57,7 @@
   a { color: var(--link); text-underline-offset: .18em; }
   a:hover { text-decoration-thickness: .14em; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  :root:has(.details-bar) { scroll-padding-block-start: var(--details-bar-height, 3rem); }
   :target { scroll-margin-block: 1rem; }
   :is(#monitored, #notifications, #samples):target { min-block-size: calc(100dvh - 4rem); }
   :is(#incidents, #suppressions, #monitored, #notifications, #samples):focus-visible { outline: none; }
@@ -145,14 +146,25 @@
   .live-summary .hero.stale { --tone: var(--muted); --tint: var(--raised); }
   .live-summary .hero.stale .score-value { color: var(--muted); }
   .snapshot { margin-block-start: .5rem; }
-  .live-summary > .snapshot, .section-snapshot { display: flex; flex-wrap: wrap; gap: .15rem .65rem; }
-  .live-summary > .snapshot { margin: 0; }
-  .section-snapshot { margin-block: 0 .75rem; }
-  .check-row .section-snapshot, .suppressions li .section-snapshot { margin-block: .35rem 0; }
+  .details-bar {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .5rem;
+    margin-block-start: .85rem;
+    padding-inline: .65rem;
+    border: 1px solid var(--line);
+    border-radius: .55rem;
+    background: var(--surface);
+  }
+  .details-bar a { display: inline-flex; align-items: center; min-block-size: var(--control); }
   .snapshot, .refresh-state { color: var(--muted); font-size: .875rem; }
   .snapshot .delayed, .refresh-state.delayed { color: var(--wait); font-weight: 680; }
   .refresh-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .85rem; margin-block-start: .35rem; }
-  .refresh-controls a { display: inline-flex; align-items: center; min-height: var(--control); font-size: .875rem; }
+  .refresh-controls a:not([hidden]) { display: inline-flex; align-items: center; min-height: var(--control); font-size: .875rem; }
   .refresh-state.live::before {
     display: inline-block;
     width: .5rem;
@@ -187,7 +199,6 @@
   .overview-panels > *, .incident-panels > * { min-width: 0; }
   .panel { padding: clamp(.9rem, 2.2vw, 1.3rem); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
   .panel h2 + p, .panel h2 + .event-list, .panel h2 + .key-values { margin-block-start: .75rem; }
-  .panel h2 + .section-snapshot { margin-block-start: .35rem; }
   .count { padding: .1em .45em; border-radius: .25rem; background: var(--raised); color: var(--muted); font-size: .8125rem; vertical-align: .1em; }
   .event-list, .check-list, .history-days ol, .failures, .record-list ul { padding: 0; list-style: none; }
   .event-list > li + li { margin-block-start: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--line); }
@@ -360,6 +371,7 @@
   @media (max-width: 41rem) {
     .hero, .overview-panels, .incident-panels { grid-template-columns: minmax(0, 1fr); }
     .live-summary .hero { min-block-size: 12rem; }
+    .summary-toolbar > :first-child { flex-basis: 100%; }
     .masthead-inner { padding-block: .15rem; }
     .scoreboard { padding-block: .55rem; }
     .filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -392,10 +404,6 @@
   }
   @media (max-width: 19rem) {
     .check-grid, .record-grid, .filters { grid-template-columns: minmax(0, 1fr); }
-  }
-  @media (pointer: coarse) {
-    .section-snapshot { align-items: center; }
-    .section-snapshot a { display: inline-flex; align-items: center; min-block-size: 2rem; }
   }
   @media (forced-colors: active) {
     .pill { border-color: currentColor; }

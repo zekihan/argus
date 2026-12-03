@@ -5,8 +5,14 @@ const staleAfter = 2 * refreshInterval;
 
 const refreshStatus = document.getElementById("live-refresh-status");
 const refreshLink = document.getElementById("refresh-details");
+const unhealthyLink = document.getElementById("unhealthy-shortcut");
 const liveAnnouncement = document.getElementById("live-announcement");
-const detailsLabels = document.querySelectorAll("[data-detail-label]");
+const detailsBar = document.getElementById("details-bar");
+const detailsLabel = document.getElementById("detail-snapshot-label");
+const sectionSelector = "[data-detail-section]";
+const rowSelector = ".check-row, .suppressions li[id]";
+const detailSections = Array.from(document.querySelectorAll(sectionSelector));
+const defaultRefreshURL = refreshLink.href;
 const summary = document.getElementById("live-health");
 const heading = summary.querySelector("h2");
 const timeLabel = summary.querySelector(".snapshot-label");
@@ -42,10 +48,29 @@ function showRefreshStatus(message, live, announce) {
 }
 
 function showDetailsAge(label, warn) {
-  for (const element of detailsLabels) {
-    if (element.textContent !== label) element.textContent = label;
-    element.classList.toggle("delayed", warn);
+  if (detailsLabel.textContent !== label) detailsLabel.textContent = label;
+  detailsLabel.classList.toggle("delayed", warn);
+}
+
+function setRefreshDestination() {
+  const bar = detailsBar.getBoundingClientRect();
+  let target = document.querySelector(":target");
+  const rect = target?.getBoundingClientRect();
+  if (!target?.matches(`${sectionSelector}, ${rowSelector}`) ||
+      rect.bottom <= bar.bottom || rect.top >= innerHeight) {
+    target = null;
   }
+  if (!target && bar.top <= 1) {
+    target = detailSections.find(section => section.getBoundingClientRect().bottom > bar.bottom);
+  }
+
+  const url = new URL(defaultRefreshURL);
+  if (target) {
+    url.hash = target.id;
+    url.searchParams.delete("focus");
+    if (target.matches(rowSelector)) url.searchParams.set("focus", target.id);
+  }
+  refreshLink.href = url.href;
 }
 
 function markSummaryStale() {
@@ -57,7 +82,6 @@ function markSummaryStale() {
   openPrefix.textContent = "Last reported ";
   scoreboard.setAttribute("aria-label", "Last reported monitored items by verdict");
   showDetailsAge("Last known details", true);
-  refreshLink.textContent = "Reload dashboard";
   showRefreshStatus("Live summary is stale. Retrying", false, true);
 }
 
@@ -89,14 +113,14 @@ function updateSummary(next) {
   scoreboard.setAttribute("aria-label", "Monitored items by verdict");
   summary.classList.remove("stale", ...tones);
   summary.classList.add(next.tone);
+  unhealthyLink.hidden = next.unhealthy === 0 && document.activeElement !== unhealthyLink;
   lastUpdate = Date.now();
   lastReading = Date.parse(next.asOf);
   scheduleStaleStatus();
 
   olderDetails ||= detailsDiffer || lastReading > detailsTime;
-  const detailStatus = olderDetails ? "Older details" : "Details captured";
-  showDetailsAge(detailsDiffer ? "Live summary differs" : detailStatus, detailsDiffer);
-  refreshLink.textContent = "Refresh details";
+  const detailStatus = olderDetails ? "Older details" : "Details as of";
+  showDetailsAge(detailsDiffer ? "Details differ from live" : detailStatus, detailsDiffer);
   showRefreshStatus("Updates every 60 seconds", true, false);
   if (next.headline !== previous) {
     liveAnnouncement.textContent = next.headline;
@@ -158,6 +182,17 @@ document.addEventListener("visibilitychange", () => {
   const age = Date.now() - lastUpdate;
   if (age >= staleAfter) markSummaryStale();
   if (age >= refreshInterval) refreshSummary();
+});
+
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--details-bar-height", `${detailsBar.offsetHeight}px`);
+}).observe(detailsBar);
+for (const event of ["focus", "pointerdown", "click"]) {
+  refreshLink.addEventListener(event, setRefreshDestination);
+}
+window.addEventListener("hashchange", setRefreshDestination);
+unhealthyLink.addEventListener("blur", () => {
+  unhealthyLink.hidden = Number(counters.unhealthy.textContent) === 0;
 });
 
 showRefreshStatus("Updates every 60 seconds", true, false);
