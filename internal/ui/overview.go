@@ -168,6 +168,12 @@ func overviewPage(
 
 func (p *overview) Filtered() bool { return p.Search != "" || p.Filter != "" }
 
+func (p *overview) LiveHealth() *healthSummary {
+	summary := p.healthSummary
+	summary.UnhealthyURL = ""
+	return &summary
+}
+
 func (p *overview) OpenSuppressions() bool { return sectionForFocus(p.Focus) == suppressions }
 
 func (p *overview) FallbackURL() string {
@@ -258,11 +264,7 @@ func (p *overview) setLinks(reload string) {
 	query := p.View
 	p.ViewURL = pageURL("/", query)
 	// A distinct query forces a new request even when the destination has a fragment.
-	next := maps.Clone(query)
-	if reload != "1" {
-		next.Set(reloadParam, "1")
-	}
-	p.RefreshNow = p.refreshLocation(pageURL("/", next))
+	p.RefreshNow = p.refreshLocation(pageURL("/", refreshQuery(query, reload)))
 	if p.LiveSummary {
 		p.Header.BrandURL = "/?refresh=on"
 	}
@@ -281,7 +283,15 @@ func (p *overview) setLinks(reload string) {
 	filters.Del(verdictParam)
 	p.ClearFilters = pageURL("/", filters) + "#monitored"
 	filters.Set(verdictParam, unhealthyState)
-	p.UnhealthyURL = pageURL("/", filters) + "#monitored"
+	p.UnhealthyURL = pageURL("/", refreshQuery(filters, reload)) + "#monitored"
+}
+
+func refreshQuery(query url.Values, previous string) url.Values {
+	next := maps.Clone(query)
+	if previous != "1" {
+		next.Set(reloadParam, "1")
+	}
+	return next
 }
 
 func (p *overview) refreshLocation(base string) string {

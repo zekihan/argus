@@ -874,9 +874,10 @@ Argus uses the longest known collection route and treats the rest as the item na
 uses the collection alone, for example `/items/longhorn/system` or `/v1/history/longhorn/system`.
 The status page displays names that Gatehouse would reject or normalize as plain text.
 
-- **The status page** is server-rendered (`html/template`). An optional same-origin health summary
-  updates every 60 s and keeps its last snapshot visible while retrying a failed update. Its script
-  runs inside the summary frame. The details retain their snapshot until the operator refreshes them:
+- **The status page** is server-rendered (`html/template`). An optional health summary updates
+  every 60 s and keeps its last snapshot visible while retrying a failed update. The update script
+  is embedded in the live overview and authorized by its content hash. The details retain their
+  snapshot until the operator refreshes them:
   - open incidents, suppressions and active maintenance first;
   - then each group's items with verdict, failing dimensions with reasons, since when, a 7-day
     strip and availability from the store, and last latency;

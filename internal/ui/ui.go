@@ -3,7 +3,9 @@ package ui
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -18,11 +20,8 @@ import (
 	"github.com/zekihan/argus/internal/store"
 )
 
-//go:embed status.html styles.html
+//go:embed status.html styles.html live-summary.js
 var assets embed.FS
-
-//go:embed live-summary.js
-var liveSummaryScript []byte
 
 var page = template.Must(template.New("status").Funcs(template.FuncMap{
 	"utc":         func(t time.Time) string { return t.UTC().Format("02 Jan 2006, 15:04:05 UTC") },
@@ -41,7 +40,9 @@ var page = template.Must(template.New("status").Funcs(template.FuncMap{
 	"label":       label,
 	"outcome":     outcome,
 	"mode":        mode,
-}).ParseFS(assets, "status.html", "styles.html"))
+}).ParseFS(assets, "status.html", "styles.html", liveScriptTemplate))
+
+var liveScriptHash = scriptHash()
 
 type Handler struct {
 	Source *status.Source
@@ -58,10 +59,18 @@ func (h pageHeader) SectionURL(section string) string {
 }
 
 const (
-	liveSummaryTemplate = "live-summary"
-	liveHealthTemplate  = "live-health"
-	liveScriptPanel     = "live-script"
+	liveHealthTemplate = "live-health"
+	liveScriptTemplate = "live-summary.js"
 )
+
+func scriptHash() string {
+	script, err := assets.ReadFile(liveScriptTemplate)
+	if err != nil {
+		panic("live summary script is missing")
+	}
+	sum := sha256.Sum256(script)
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
 
 type itemPage struct {
 	status.History
@@ -122,20 +131,11 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 		h.incident(w, r, now, selection)
 		return
 	}
-	switch panel := query.Get("panel"); panel {
-	case liveScriptPanel:
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		if r.Method != http.MethodHead {
-			if _, err := w.Write(liveSummaryScript); err != nil {
-				return
-			}
-		}
-		return
-	case liveSummaryTemplate, liveHealthTemplate:
+	if query.Get("panel") == liveHealthTemplate {
 		snapshot := h.Source.Snapshot(r.Context(), now)
 		incidents := h.Source.OpenIncidents(now)
 		summary := summarizeHealth(snapshot, incidents)
-		render(w, r, http.StatusOK, panel, &summary)
+		render(w, r, http.StatusOK, liveHealthTemplate, &summary)
 		return
 	}
 	pagination, err := status.ParsePage(query)
@@ -223,8 +223,8 @@ func (h Handler) incident(w http.ResponseWriter, r *http.Request, now time.Time,
 			},
 			Return: back,
 		}
-		if incident.Item != "" {
-			key := store.ItemKey{Collection: incident.Collection, Item: incident.Item}
+		key := store.ItemKey{Collection: incident.Collection, Item: incident.Item}
+		if key.Item != "" || h.Source.HasItem(key) {
 			data.SubjectURL = itemURL(key, back.Base, back.Section, back.Focus)
 		}
 		render(w, r, http.StatusOK, "incident", data)
@@ -314,14 +314,9 @@ func render(w http.ResponseWriter, r *http.Request, code int, name string, data 
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	policy := "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
-	switch view, isOverview := data.(*overview); {
-	case name == liveSummaryTemplate:
-		policy += "frame-ancestors 'self'; script-src 'self'; connect-src 'self'"
-	case isOverview && view.LiveSummary:
-		policy += "frame-ancestors 'none'; frame-src 'self'"
-	default:
-		policy += "frame-ancestors 'none'"
+	policy := "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+	if view, isOverview := data.(*overview); isOverview && view.LiveSummary {
+		policy += "; script-src 'sha256-" + liveScriptHash + "'; connect-src 'self'"
 	}
 	w.Header().Set("Content-Security-Policy", policy)
 	w.WriteHeader(code)

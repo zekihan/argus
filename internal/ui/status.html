@@ -70,44 +70,29 @@
   </ul>
 {{end}}
 
-{{define "live-summary"}}<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<noscript><meta http-equiv="refresh" content="60"></noscript>
-<title>Live health summary · Argus</title>
-{{template "styles"}}
-<script src="/?panel=live-script" defer></script>
-</head>
-<body class="summary-document">
-{{template "live-health" .}}
-</body>
-</html>{{end}}
-
 {{define "live-health"}}
-<main id="live-health" class="hero {{.Tone}}">
+<div id="live-health" class="hero {{.Tone}}">
   <div>
-    <h1>{{.Headline}}</h1>
+    <h2>{{.Headline}}</h2>
     <p class="snapshot">Updated {{template "time" .AsOf}}</p>
-    <p class="subtle">{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}<span id="live-retry" role="status"></span></p>
+    <p class="subtle">{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}</p>
   </div>
   {{template "scoreboard" .}}
-</main>
+</div>
 {{end}}
 
 {{define "home"}}{{template "head" .Header}}
 {{if .LiveSummary}}
 <section class="live-summary" aria-labelledby="overview-title">
   <div class="summary-toolbar">
-    <div><h1 id="overview-title">Live health summary</h1><p class="refresh-state live">Updates every 60 seconds</p></div>
+    <div><h1 id="overview-title">Live health summary</h1><p id="live-refresh-status" class="refresh-state" role="status">Summary at page load</p></div>
     <div class="refresh-controls">
       <a href="{{.RefreshToggle}}">Pause live summary</a>
       <a href="{{.RefreshNow}}">Refresh details</a>
     </div>
   </div>
-  <iframe class="summary-frame" src="/?panel=live-summary" title="Live health summary" tabindex="-1"></iframe>
-  <p class="snapshot">Details captured {{template "time" .AsOf}} <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
+  {{template "live-health" .LiveHealth}}
+  <p class="snapshot"><span>Details captured {{template "time" .AsOf}}</span> <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
 </section>
 {{else}}
 <section class="hero {{.Tone}}" aria-labelledby="overview-title">
@@ -300,6 +285,7 @@
   </nav>
   {{end}}
 </section>
+{{if .LiveSummary}}<script>{{template "live-summary.js"}}</script>{{end}}
 {{template "foot"}}{{end}}
 
 {{define "item"}}{{template "head" .Header}}

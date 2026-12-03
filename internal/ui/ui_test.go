@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"html"
 	"net/http"
@@ -165,6 +167,7 @@ func TestStatusEscapesNamesAndLinksToHistory(t *testing.T) {
 	assertNotificationReturn(t, handler, key)
 	assertStatusFilters(t, handler, key)
 	assertLiveSummary(t, handler)
+	assertFreshUnhealthyLink(t, handler)
 	assertClearedRowFallback(t, handler, key)
 	assertStaticItemHistory(t, handler, path)
 	incident := request(t, handler, "/?incident=42")
@@ -208,6 +211,11 @@ func assertHistoryLinks(t *testing.T, handler Handler, body string) {
 	if path := linkHref(t, body, "gate"); !strings.HasPrefix(path, "/items/gate?from=") ||
 		visit(t, handler, path).Code != http.StatusOK {
 		t.Errorf("singleton history link failed: %q", path)
+	}
+	singleton := request(t, handler, "/?incident=43")
+	href := linkHref(t, singleton.Body.String(), "Sample history")
+	if !strings.HasPrefix(href, "/items/gate") || visit(t, handler, href).Code != http.StatusOK {
+		t.Error("singleton incident did not link to its sample history")
 	}
 	for _, path := range []string{
 		"/items/unknown/a", "/items/longhorn/volumes", "/items/longhorn/volumes/missing",
@@ -271,8 +279,8 @@ func assertStatusPage(t *testing.T, got *httptest.ResponseRecorder, key store.It
 }
 
 const (
-	refreshMeta  = `http-equiv="refresh"`
-	summaryFrame = `src="/?panel=live-summary"`
+	refreshMeta = `http-equiv="refresh"`
+	liveHealth  = `id="live-health"`
 )
 
 func assertStatusFilters(t *testing.T, handler Handler, key store.ItemKey) {
@@ -286,12 +294,12 @@ func assertStatusFilters(t *testing.T, handler Handler, key store.ItemKey) {
 		t.Fatalf("filtered view: %d %s", filtered.Code, body)
 	}
 	live := visit(t, handler, linkHref(t, body, "Enable live summary"))
-	if live.Code != http.StatusOK || !strings.Contains(live.Body.String(), summaryFrame) ||
+	if live.Code != http.StatusOK || !strings.Contains(live.Body.String(), liveHealth) ||
 		!strings.Contains(live.Body.String(), "Showing 1 of 2 items") {
 		t.Errorf("enabling auto-refresh did not preserve the filters: %d", live.Code)
 	}
 	paused := visit(t, handler, linkHref(t, live.Body.String(), "Pause live summary"))
-	if paused.Code != http.StatusOK || strings.Contains(paused.Body.String(), summaryFrame) {
+	if paused.Code != http.StatusOK || strings.Contains(paused.Body.String(), liveHealth) {
 		t.Errorf("pause did not disable auto-refresh: %d", paused.Code)
 	}
 	fromFilter := visit(t, handler, linkHref(t, live.Body.String(), key.Item))
@@ -341,27 +349,39 @@ func assertStaticItemHistory(t *testing.T, handler Handler, itemPath string) {
 func assertLiveSummary(t *testing.T, handler Handler) {
 	t.Helper()
 	live := request(t, handler, "/?q=LONGHORN&refresh=on")
-	if strings.Contains(live.Body.String(), refreshMeta) ||
-		!strings.Contains(live.Body.String(), `name="refresh" value="on"`) ||
-		!strings.Contains(live.Header().Get("Content-Security-Policy"), "frame-src 'self'") {
-		t.Error("live overview must keep the interactive document static and allow the summary")
+	body := live.Body.String()
+	policy := live.Header().Get("Content-Security-Policy")
+	if strings.Contains(body, refreshMeta) || strings.Contains(body, "<iframe") ||
+		!strings.Contains(body, `name="refresh" value="on"`) ||
+		!strings.Contains(body, liveHealth) || !strings.Contains(policy, "connect-src 'self'") {
+		t.Error("live summary must be available without a second document request")
 	}
-	panel := request(t, handler, "/?panel=live-summary")
-	policy := panel.Header().Get("Content-Security-Policy")
-	if panel.Code != http.StatusOK ||
-		!strings.Contains(panel.Body.String(), refreshMeta+` content="60"`) ||
-		!strings.Contains(panel.Body.String(), `src="/?panel=live-script"`) ||
-		!strings.Contains(panel.Body.String(), "Some items are unhealthy") ||
-		strings.Contains(panel.Body.String(), "<form") ||
-		!strings.Contains(policy, "frame-ancestors 'self'") ||
-		!strings.Contains(policy, "connect-src 'self'") {
-		t.Error("the health summary must refresh as a same-origin read-only frame")
+	_, tail, _ := strings.Cut(body, "<script>")
+	script, _, closed := strings.Cut(tail, "</script>")
+	sum := sha256.Sum256([]byte(script))
+	expected := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if !closed || !strings.Contains(policy, expected) {
+		t.Error("the policy hash does not match the inline polling script")
 	}
 	data := request(t, handler, "/?panel=live-health")
 	if data.Code != http.StatusOK ||
-		!strings.Contains(data.Body.String(), `id="live-health"`) ||
+		!strings.Contains(data.Body.String(), liveHealth) ||
 		strings.Contains(data.Body.String(), "<script") {
 		t.Error("the refresh endpoint must render only the current summary")
+	}
+}
+
+func assertFreshUnhealthyLink(t *testing.T, handler Handler) {
+	t.Helper()
+	const current = "/?refresh=on&verdict=unhealthy#monitored"
+	first := visit(t, handler, current)
+	next := linkHref(t, first.Body.String(), "View unhealthy items")
+	if next != "/?refresh=on&reload=1&verdict=unhealthy#monitored" {
+		t.Fatalf("unhealthy shortcut did not force a new request: %q", next)
+	}
+	second := visit(t, handler, next)
+	if linkHref(t, second.Body.String(), "View unhealthy items") != current {
+		t.Error("unhealthy shortcut did not rotate the reload parameter")
 	}
 }
 
@@ -393,6 +413,13 @@ func addNotificationFixture(t *testing.T, db *store.Store, now time.Time, key st
 	if err != nil {
 		t.Fatal(err)
 	}
+	singleton := i
+	singleton.ID = 43
+	singleton.Key = alert.Key{Collection: "gate"}
+	singletonDocument, err := json.Marshal(singleton)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := db.WriteAlerts(t.Context(), store.AlertWrite{
 		Incidents: []store.Incident{
 			{
@@ -401,6 +428,12 @@ func addNotificationFixture(t *testing.T, db *store.Store, now time.Time, key st
 				Item:       i.Item,
 				ClosedAt:   i.Closed,
 				Document:   document,
+			},
+			{
+				ID:         singleton.ID,
+				Collection: singleton.Collection,
+				ClosedAt:   singleton.Closed,
+				Document:   singletonDocument,
 			},
 		},
 		Notifications: []store.Notification{
