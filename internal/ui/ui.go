@@ -216,7 +216,7 @@ func (h Handler) item(w http.ResponseWriter, r *http.Request, key store.ItemKey,
 	default:
 		latest, older := pageLinks(r.URL.EscapedPath(), query, history.NextBefore, "#samples")
 		back := returnLocation(query, monitored)
-		snapshot := h.Source.Snapshot(r.Context(), now)
+		current, coverageAvailable := h.Source.ItemSnapshot(r.Context(), key, now)
 		data := itemPage{
 			History: history,
 			Header: pageHeader{
@@ -225,10 +225,12 @@ func (h Handler) item(w http.ResponseWriter, r *http.Request, key store.ItemKey,
 				BrandURL: back.Base,
 			},
 			Return:            back,
-			Current:           currentOverviewItem(snapshot, key),
-			CoverageAvailable: snapshot.HistoryAvailable,
+			CoverageAvailable: coverageAvailable,
 			Latest:            latest,
 			Older:             older,
+		}
+		if current != nil {
+			data.Current = &overviewItem{Row: *current, Verdict: itemVerdict(current.ItemStatus)}
 		}
 		render(w, r, http.StatusOK, "item", data)
 	}

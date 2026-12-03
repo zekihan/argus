@@ -74,6 +74,19 @@ func (s *Source) Current(now time.Time) alert.Status {
 	return s.engine.Status(now, maxItems)
 }
 
+// ItemSnapshot reads the verdict and history coverage for one monitored item.
+func (s *Source) ItemSnapshot(ctx context.Context, key store.ItemKey, now time.Time) (*Row, bool) {
+	item, found := s.engine.ItemStatus(key, now)
+	if !found {
+		return nil, false
+	}
+	out := Snapshot{Items: []Row{
+		{ItemStatus: item, LastLatencyMS: milliseconds(item.Latency)},
+	}}
+	s.loadItemDays(ctx, &out, []store.ItemKey{key}, now)
+	return &out.Items[0], out.HistoryAvailable
+}
+
 func (s *Source) snapshot(ctx context.Context, now time.Time, force bool) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -96,19 +109,27 @@ func (s *Source) snapshot(ctx context.Context, now time.Time, force bool) Snapsh
 		keys[index] = item.ItemKey
 		out.Items[index] = Row{ItemStatus: item, LastLatencyMS: milliseconds(item.Latency)}
 	}
-	if s.store != nil {
-		readCtx, cancel := context.WithTimeout(ctx, readTimeout)
-		defer cancel()
-		days, err := s.store.ItemDays(readCtx, keys, now)
-		if err == nil {
-			out.HistoryAvailable = true
-			out.addDays(days)
-		} else if ctx.Err() != nil {
-			return out
-		}
+	s.loadItemDays(ctx, &out, keys, now)
+	if s.store != nil && !out.HistoryAvailable && ctx.Err() != nil {
+		return out
 	}
 	s.cached, s.cachedAt = out, now
 	return out
+}
+
+func (s *Source) loadItemDays(
+	ctx context.Context, out *Snapshot, keys []store.ItemKey, now time.Time,
+) {
+	if s.store == nil {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	days, err := s.store.ItemDays(readCtx, keys, now)
+	if err == nil {
+		out.HistoryAvailable = true
+		out.addDays(days)
+	}
 }
 
 func (s *Snapshot) addDays(days []store.ItemDay) {

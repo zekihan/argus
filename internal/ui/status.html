@@ -311,7 +311,9 @@
 {{with .Current}}
 <dl class="panel item-current" aria-label="Current check and availability">
   <div>
-    <dt>Current verdict</dt><dd><span class="pill {{.Verdict.Class}}">{{.Verdict.Label}}</span></dd>
+    <dt>Current verdict</dt><dd><span class="pill {{.Verdict.Class}}">{{.Verdict.Label}}</span>
+      {{if not .ObservedAt.IsZero}}<span class="subtle">Last checked {{template "time" .ObservedAt}}</span>{{end}}
+    </dd>
     {{if or .BlockedBy .Muted .Maintenance}}<dd class="meta">{{template "item-suppression" .}}</dd>{{end}}
   </div>
   <div><dt>7-day availability</dt><dd>

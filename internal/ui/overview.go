@@ -319,12 +319,3 @@ func (p *overview) refreshLocation(base string) string {
 		return base
 	}
 }
-
-func currentOverviewItem(snapshot status.Snapshot, key store.ItemKey) *overviewItem {
-	for _, row := range snapshot.Items {
-		if row.ItemKey == key {
-			return &overviewItem{Row: row, Verdict: itemVerdict(row.ItemStatus)}
-		}
-	}
-	return nil
-}

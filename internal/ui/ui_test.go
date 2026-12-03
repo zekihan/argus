@@ -448,6 +448,63 @@ func TestExplicitOverviewRefreshUsesLatestCheck(t *testing.T) {
 	}
 }
 
+func TestItemVerdictUsesLatestSampleWithCachedOverview(t *testing.T) {
+	const route = "gateway"
+	now := time.Now().UTC().Add(-time.Second)
+	ctx := t.Context()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "ui.db"), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(context.WithoutCancel(ctx)); err != nil {
+			t.Error(err)
+		}
+	})
+	engine, err := alert.New(ctx, alert.Options{
+		Now: func() time.Time { return now.Add(-time.Minute) },
+		Collections: []alert.Collection{
+			{Route: route, Items: []string{""}, MaxAge: time.Minute},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Handler{Source: status.New(engine, db)}
+	sample := store.Sample{
+		Collection: route, StartedAt: now.Add(-2 * time.Second), EndedAt: now.Add(-time.Second),
+		Healthy: true, ValidFor: time.Minute, EveryAttempt: true,
+	}
+	for _, healthy := range []bool{true, false} {
+		if !healthy {
+			sample.StartedAt, sample.EndedAt = sample.EndedAt, now
+			sample.Healthy, sample.Failures = false, map[string]string{"network": "timeout"}
+		}
+		batch := store.Batch{Samples: []store.Sample{sample}}
+		engine.Observe(ctx, batch)
+		if err := db.Record(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		if healthy {
+			request(t, handler, "/?refresh=on")
+		}
+	}
+	item := request(t, handler, "/items/"+route)
+	_, details, _ := strings.Cut(item.Body.String(), `class="panel item-current"`)
+	verdict, records, _ := strings.Cut(details, "</dl>")
+	const unhealthyPill = `class="pill unhealthy">Unhealthy`
+	stamp := `datetime="` + now.Format(time.RFC3339) + `"`
+	if item.Code != http.StatusOK || !strings.Contains(verdict, unhealthyPill) ||
+		!strings.Contains(verdict, stamp) || !strings.Contains(records, unhealthyPill) ||
+		!strings.Contains(records, stamp) {
+		t.Errorf("item status %d, verdict and history disagree: %s", item.Code, verdict)
+	}
+	cached := request(t, handler, "/")
+	if !strings.Contains(cached.Body.String(), "All monitored items healthy") {
+		t.Error("opening an item replaced the cached overview snapshot")
+	}
+}
+
 func assertNotificationReturn(t *testing.T, handler Handler, key store.ItemKey) {
 	t.Helper()
 	overview := request(t, handler, "/?limit=1")

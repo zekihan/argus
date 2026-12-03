@@ -886,8 +886,8 @@ The status page displays names that Gatehouse would reject or normalize as plain
     strip and availability from the store, and last latency;
   - the notification log of the last 7 days, linked to its incidents by affected item where known.
 
-  An item's sample history page includes its current verdict, seven-day availability and any
-  open incident when the item is still monitored.
+  An item's sample history page reads its current verdict directly from the alert engine and
+  shows when the check last ran, its seven-day availability and any open incident.
 
   Its content follows the same hygiene rules as the API.
 - **Moving `status.noqer.com`** (milestone 1, before cutover). The hostname moves from the `gatus`
