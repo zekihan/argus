@@ -71,7 +71,7 @@
 {{end}}
 
 {{define "live-health"}}
-<div id="live-health" class="hero {{.Tone}}">
+<div id="live-health" class="hero {{.Tone}}" data-revision="{{.Revision}}">
   <div>
     <h2>{{.Headline}}</h2>
     <p class="snapshot"><span class="snapshot-label">Updated</span> {{template "time" .AsOf}}</p>

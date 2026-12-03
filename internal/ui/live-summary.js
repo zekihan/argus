@@ -27,9 +27,8 @@ const counters = {
 };
 const tones = ["healthy", "unhealthy", "pending", "unknown"];
 const detailsTime = Date.parse(time.dateTime);
-const detailHeadline = heading.textContent;
-const detailOpenCount = openCount.textContent;
-const detailCounts = Object.fromEntries(Object.entries(counters).map(([verdict, element]) => [verdict, element.textContent]));
+const detailRevision = summary.dataset.revision;
+const detailsDifferLabel = "Details differ from live";
 
 let lastUpdate = Date.now();
 let lastReading = detailsTime;
@@ -45,6 +44,8 @@ function showRefreshStatus(message, live, announce) {
   }
   refreshStatus.classList.toggle("live", live);
   refreshStatus.classList.toggle("delayed", !live);
+  const action = live ? "Refresh details" : "Retry connection";
+  if (refreshLink.textContent !== action) refreshLink.textContent = action;
 }
 
 function showDetailsAge(label, warn) {
@@ -95,10 +96,10 @@ function updateSummary(next) {
   const restored = refreshStatus.classList.contains("delayed");
   const open = `${next.open}${next.openTruncated ? "+" : ""} open ${next.open === 1 && !next.openTruncated ? "incident" : "incidents"}`;
   let countsChanged = openCount.textContent !== open;
-  let detailsDiffer = detailHeadline !== next.headline || detailOpenCount !== open;
+  const detailsDiffer = next.revision !== detailRevision;
+  const newDifference = detailsDiffer && detailsLabel.textContent !== detailsDifferLabel;
   for (const [verdict, element] of Object.entries(counters)) {
     const value = String(next[verdict]);
-    if (detailCounts[verdict] !== value) detailsDiffer = true;
     if (element.textContent !== value) {
       countsChanged = true;
       element.textContent = value;
@@ -120,12 +121,14 @@ function updateSummary(next) {
 
   olderDetails ||= detailsDiffer || lastReading > detailsTime;
   const detailStatus = olderDetails ? "Older details" : "Details as of";
-  showDetailsAge(detailsDiffer ? "Details differ from live" : detailStatus, detailsDiffer);
+  showDetailsAge(detailsDiffer ? detailsDifferLabel : detailStatus, detailsDiffer);
   showRefreshStatus("Updates every 60 seconds", true, false);
   if (next.headline !== previous) {
     liveAnnouncement.textContent = next.headline;
   } else if (countsChanged) {
     liveAnnouncement.textContent = `${next.healthy} healthy, ${next.unhealthy} unhealthy, ${next.pending} pending, ${open}.`;
+  } else if (newDifference) {
+    liveAnnouncement.textContent = "Details differ from live. Refresh details to update the snapshot.";
   } else if (restored) {
     liveAnnouncement.textContent = "Live updates resumed";
   }
@@ -134,6 +137,7 @@ function updateSummary(next) {
 function validateSummary(value) {
   const asOf = typeof value?.asOf === "string" ? Date.parse(value.asOf) : NaN;
   if (!Number.isFinite(asOf) || asOf < lastReading ||
+      typeof value.revision !== "string" || !/^[a-f0-9]{64}$/.test(value.revision) ||
       typeof value.updated !== "string" || !value.updated.trim() ||
       typeof value.headline !== "string" || !value.headline.trim() ||
       !tones.includes(value.tone) || typeof value.openTruncated !== "boolean" ||
@@ -187,9 +191,17 @@ document.addEventListener("visibilitychange", () => {
 new ResizeObserver(() => {
   document.documentElement.style.setProperty("--details-bar-height", `${detailsBar.offsetHeight}px`);
 }).observe(detailsBar);
-for (const event of ["focus", "pointerdown", "click"]) {
+for (const event of ["focus", "pointerdown"]) {
   refreshLink.addEventListener(event, setRefreshDestination);
 }
+refreshLink.addEventListener("click", event => {
+  if (refreshStatus.classList.contains("delayed") || !navigator.onLine) {
+    event.preventDefault();
+    refreshSummary();
+  } else {
+    setRefreshDestination();
+  }
+});
 window.addEventListener("hashchange", setRefreshDestination);
 unhealthyLink.addEventListener("blur", () => {
   unhealthyLink.hidden = Number(counters.unhealthy.textContent) === 0;

@@ -381,13 +381,69 @@ func assertLiveSummary(t *testing.T, handler Handler) {
 
 func assertLivePoll(t *testing.T, handler Handler) {
 	t.Helper()
+	summary := readLiveHealth(t, handler)
+	if summary.AsOf.IsZero() || summary.Updated != summary.AsOf.Format(utcLayout) ||
+		summary.Tone != unhealthyState || summary.Unhealthy != 2 || summary.Healthy != 0 ||
+		summary.Pending != 0 || len(summary.Revision) != 64 {
+		t.Errorf("invalid live summary: %+v", summary)
+	}
+}
+
+func readLiveHealth(t *testing.T, handler Handler) liveHealthData {
+	t.Helper()
 	data := request(t, handler, "/?panel=live-health")
 	var summary liveHealthData
 	if data.Code != http.StatusOK || data.Header().Get("Content-Type") != "application/json" ||
-		json.Unmarshal(data.Body.Bytes(), &summary) != nil || summary.AsOf.IsZero() ||
-		summary.Updated != summary.AsOf.Format(utcLayout) || summary.Tone != unhealthyState ||
-		summary.Unhealthy != 2 || summary.Healthy != 0 || summary.Pending != 0 {
-		t.Errorf("invalid live summary: %d %s", data.Code, data.Body)
+		json.Unmarshal(data.Body.Bytes(), &summary) != nil {
+		t.Fatalf("invalid live summary response: %d %s", data.Code, data.Body)
+	}
+	return summary
+}
+
+func TestLiveSummaryRevisionDetectsVerdictSwap(t *testing.T) {
+	const route = "database"
+	items := []string{"primary", "replica"}
+	now := time.Now().Add(-time.Second)
+	engine, err := alert.New(t.Context(), alert.Options{
+		Now: func() time.Time { return now.Add(-time.Minute) },
+		Collections: []alert.Collection{
+			{Route: route, Items: items, MaxAge: time.Minute, Unit: config.UnitItem},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Handler{Source: status.New(engine, nil)}
+	observe := func(at time.Time, failed string) {
+		batch := store.Batch{}
+		for _, item := range items {
+			sample := store.Sample{
+				Collection: route, Item: item, StartedAt: at.Add(-time.Second), EndedAt: at,
+				Healthy: item != failed,
+			}
+			if !sample.Healthy {
+				sample.Failures = map[string]string{"network": "timeout"}
+			}
+			batch.Samples = append(batch.Samples, sample)
+		}
+		engine.Observe(t.Context(), batch)
+	}
+	observe(now.Add(-2*time.Second), "replica")
+	before := readLiveHealth(t, handler)
+	page := request(t, handler, "/?refresh=on&verdict=unhealthy")
+	if !strings.Contains(page.Body.String(), `data-revision="`+before.Revision+`"`) {
+		t.Fatal("live summary and overview disagree on the initial revision")
+	}
+	observe(now.Add(-time.Second), "primary")
+	after := readLiveHealth(t, handler)
+	if before.Healthy != 1 || before.Unhealthy != 1 || after.Healthy != before.Healthy ||
+		after.Unhealthy != before.Unhealthy || after.Open != before.Open ||
+		after.Revision == before.Revision {
+		t.Fatalf("unexpected revision after verdict swap: before %+v, after %+v", before, after)
+	}
+	observe(now, "primary")
+	if same := readLiveHealth(t, handler); same.Revision != after.Revision {
+		t.Fatal("recording unchanged verdicts changed the revision")
 	}
 }
 

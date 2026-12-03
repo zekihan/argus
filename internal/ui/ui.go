@@ -163,6 +163,7 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 
 type liveHealthData struct {
 	AsOf          time.Time `json:"asOf"`
+	Revision      string    `json:"revision"`
 	Updated       string    `json:"updated"`
 	Headline      string    `json:"headline"`
 	Tone          string    `json:"tone"`
@@ -176,12 +177,13 @@ type liveHealthData struct {
 func (h Handler) liveHealth(w http.ResponseWriter, r *http.Request, now time.Time) {
 	current := h.Source.Current(now)
 	incidents := h.Source.OpenIncidents(now)
-	summary := newHealthSummary(now.UTC(), current.Truncated, incidents)
+	summary := newHealthSummary(now.UTC(), current.Truncated, incidents, true)
 	for _, item := range current.Items {
-		summary.Count.add(itemVerdict(item))
+		summary.addItem(item)
 	}
 	body, err := json.Marshal(liveHealthData{
 		AsOf:          summary.AsOf,
+		Revision:      summary.Revision(),
 		Updated:       summary.AsOf.Format(utcLayout),
 		Headline:      summary.Headline(),
 		Tone:          summary.Tone(),

@@ -2,6 +2,10 @@ package ui
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"hash"
 	"maps"
 	"net/url"
 	"slices"
@@ -90,15 +94,33 @@ type healthSummary struct {
 	OpenTruncated bool
 	Truncated     bool
 	UnhealthyURL  string
+	detailsHash   hash.Hash
 }
 
-func newHealthSummary(asOf time.Time, truncated bool, incidents alert.IncidentList) healthSummary {
-	return healthSummary{
+func newHealthSummary(
+	asOf time.Time, truncated bool, incidents alert.IncidentList, live bool,
+) healthSummary {
+	summary := healthSummary{
 		AsOf:          asOf,
 		Truncated:     truncated,
 		OpenCount:     len(incidents.Open),
 		OpenTruncated: incidents.Truncated,
 	}
+	if live {
+		summary.detailsHash = sha256.New()
+		_, _ = fmt.Fprintf(summary.detailsHash, "%t %t\n", truncated, incidents.Truncated)
+		for _, incident := range incidents.Open {
+			_, _ = fmt.Fprintf(summary.detailsHash, "incident %d %q\n", incident.ID, incident.State)
+		}
+	}
+	return summary
+}
+
+func (p *healthSummary) Revision() string {
+	if p.detailsHash == nil {
+		return ""
+	}
+	return hex.EncodeToString(p.detailsHash.Sum(nil))
 }
 
 type overview struct {
@@ -132,8 +154,9 @@ func overviewPage(
 	query url.Values,
 ) *overview {
 	view := overviewQuery(query)
+	live := view.Get(refreshParam) == refreshOn
 	p := &overview{
-		healthSummary:    newHealthSummary(snapshot.AsOf, snapshot.Truncated, incidents),
+		healthSummary:    newHealthSummary(snapshot.AsOf, snapshot.Truncated, incidents, live),
 		Header:           pageHeader{Title: "Argus status"},
 		Open:             incidents.Open,
 		Maintenance:      snapshot.Maintenance,
@@ -141,12 +164,12 @@ func overviewPage(
 		HistoryAvailable: snapshot.HistoryAvailable,
 		Search:           view.Get(searchParam),
 		Filter:           view.Get(verdictParam),
+		LiveSummary:      live,
 		View:             view,
 	}
 	if focus := query.Get(focusParam); sectionForFocus(focus) != "" {
 		p.Focus = focus
 	}
-	p.LiveSummary = view.Get(refreshParam) == refreshOn
 	p.setLinks(query.Get(reloadParam))
 
 	start := store.ItemDaysStart(p.AsOf)
@@ -223,12 +246,26 @@ func (p *healthSummary) Tone() string {
 	}
 }
 
+func (p *healthSummary) addItem(item alert.ItemStatus) verdict {
+	v := itemVerdict(item)
+	p.Count.add(v)
+	if p.detailsHash != nil {
+		_, _ = fmt.Fprintf(
+			p.detailsHash, "item %q %q %d %q %t %t\n",
+			item.Collection, item.Item, v, item.BlockedBy, item.Muted, item.Maintenance,
+		)
+		for _, failure := range item.Failures {
+			_, _ = fmt.Fprintf(p.detailsHash, "failure %q %q\n", failure.Dimension, failure.Reason)
+		}
+	}
+	return v
+}
+
 func (p *overview) addItems(items []status.Row) {
 	groupIndexes := make(map[string]int)
 	search := strings.ToLower(p.Search)
 	for _, row := range items {
-		v := itemVerdict(row.ItemStatus)
-		p.Count.add(v)
+		v := p.addItem(row.ItemStatus)
 		if row.BlockedBy != "" || row.Muted {
 			p.Suppressed = append(p.Suppressed, row)
 		}
