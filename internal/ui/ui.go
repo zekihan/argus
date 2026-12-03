@@ -132,7 +132,7 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 		return
 	}
 	if query.Get("panel") == liveHealthTemplate {
-		snapshot := h.Source.Snapshot(r.Context(), now)
+		snapshot := h.Source.Refresh(r.Context(), now)
 		incidents := h.Source.OpenIncidents(now)
 		summary := summarizeHealth(snapshot, incidents)
 		render(w, r, http.StatusOK, liveHealthTemplate, &summary)
@@ -143,7 +143,13 @@ func (h Handler) home(w http.ResponseWriter, r *http.Request, now time.Time) {
 		badPagination(w, r)
 		return
 	}
-	snapshot := h.Source.Snapshot(r.Context(), now)
+	var snapshot status.Snapshot
+	switch query.Get(reloadParam) {
+	case "0", "1":
+		snapshot = h.Source.Refresh(r.Context(), now)
+	default:
+		snapshot = h.Source.Snapshot(r.Context(), now)
+	}
 	incidents := h.Source.OpenIncidents(now)
 	notifications, err := h.Source.Notifications(r.Context(), now, pagination)
 	if err != nil {

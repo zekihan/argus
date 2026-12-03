@@ -61,11 +61,23 @@ type Snapshot struct {
 
 // Snapshot reuses the same immutable summary for API polls and page renders.
 func (s *Source) Snapshot(ctx context.Context, now time.Time) Snapshot {
+	return s.snapshot(ctx, now, false)
+}
+
+// Refresh reads the current check state and replaces the shared snapshot.
+func (s *Source) Refresh(ctx context.Context, now time.Time) Snapshot {
+	return s.snapshot(ctx, now, true)
+}
+
+func (s *Source) snapshot(ctx context.Context, now time.Time, force bool) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.cachedAt.IsZero() && now.Sub(s.cachedAt) < cacheTTL {
-		return s.cached
+	if !s.cachedAt.IsZero() {
+		age := now.Sub(s.cachedAt)
+		if age < 0 || (!force && age < cacheTTL) {
+			return s.cached
+		}
 	}
 	current := s.engine.Status(now, maxItems)
 	summary := Summary{

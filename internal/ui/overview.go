@@ -288,7 +288,9 @@ func (p *overview) setLinks(reload string) {
 
 func refreshQuery(query url.Values, previous string) url.Values {
 	next := maps.Clone(query)
-	if previous != "1" {
+	if previous == "1" {
+		next.Set(reloadParam, "0")
+	} else {
 		next.Set(reloadParam, "1")
 	}
 	return next

@@ -380,8 +380,42 @@ func assertFreshUnhealthyLink(t *testing.T, handler Handler) {
 		t.Fatalf("unhealthy shortcut did not force a new request: %q", next)
 	}
 	second := visit(t, handler, next)
-	if linkHref(t, second.Body.String(), "View unhealthy items") != current {
+	if linkHref(t, second.Body.String(), "View unhealthy items") !=
+		"/?refresh=on&reload=0&verdict=unhealthy#monitored" {
 		t.Error("unhealthy shortcut did not rotate the reload parameter")
+	}
+}
+
+func TestExplicitOverviewRefreshUsesLatestCheck(t *testing.T) {
+	const route = "gateway"
+	for _, action := range []string{"Refresh details", "View unhealthy items"} {
+		t.Run(action, func(t *testing.T) {
+			now := time.Now().Add(-2 * time.Second)
+			engine, err := alert.New(t.Context(), alert.Options{
+				Now: func() time.Time { return now.Add(-time.Minute) },
+				Collections: []alert.Collection{
+					{Route: route, Items: []string{""}, MaxAge: time.Minute},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := Handler{Source: status.New(engine, nil)}
+			sample := store.Sample{
+				Collection: route, StartedAt: now.Add(-time.Second), EndedAt: now, Healthy: true,
+			}
+			engine.Observe(t.Context(), store.Batch{Samples: []store.Sample{sample}})
+			initial := request(t, handler, "/?refresh=on")
+			href := linkHref(t, initial.Body.String(), action)
+			sample.StartedAt, sample.EndedAt = now, now.Add(time.Second)
+			sample.Healthy, sample.Failures = false, map[string]string{"network": "timeout"}
+			engine.Observe(t.Context(), store.Batch{Samples: []store.Sample{sample}})
+			page := visit(t, handler, href)
+			if page.Code != http.StatusOK ||
+				!strings.Contains(page.Body.String(), "Some items are unhealthy") {
+				t.Fatalf("overview reused stale verdict after %q, status %d", action, page.Code)
+			}
+		})
 	}
 }
 

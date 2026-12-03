@@ -31,7 +31,7 @@
     <span class="strip" aria-hidden="true">
       {{range .Days}}<i class="bar {{dayState .}}" title="{{dayLabel .}}{{if .ObservedSeconds}}, {{observed .ObservedSeconds}}{{end}}"></i>{{end}}
     </span>
-    <strong>{{percent .Uptime}}</strong>
+    <span class="history-value"><strong>{{percent .Uptime}}</strong></span>
   </span>
   <span class="coverage">{{observed .ObservedSeconds}}</span>
 {{end}}
@@ -71,11 +71,11 @@
 {{end}}
 
 {{define "live-health"}}
-<div id="live-health" class="hero {{.Tone}}">
+<div id="live-health" class="hero {{.Tone}}" data-health-counts="{{.Count.Healthy}}/{{.Count.Unhealthy}}/{{.Count.Pending}}/{{.OpenCount}}/{{.Truncated}}/{{.OpenTruncated}}">
   <div>
     <h2>{{.Headline}}</h2>
-    <p class="snapshot">Updated {{template "time" .AsOf}}</p>
-    <p class="subtle">{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}</p>
+    <p class="snapshot"><span class="snapshot-label">Updated</span> {{template "time" .AsOf}}</p>
+    <p class="subtle"><span class="open-count-label"></span>{{.OpenCount}}{{if .OpenTruncated}}+{{end}} open {{if and (eq .OpenCount 1) (not .OpenTruncated)}}incident{{else}}incidents{{end}}</p>
   </div>
   {{template "scoreboard" .}}
 </div>
@@ -85,14 +85,15 @@
 {{if .LiveSummary}}
 <section class="live-summary" aria-labelledby="overview-title">
   <div class="summary-toolbar">
-    <div><h1 id="overview-title">Live health summary</h1><p id="live-refresh-status" class="refresh-state" role="status">Summary at page load</p></div>
+    <div><h1 id="overview-title">Live health summary</h1><p id="live-refresh-status" class="refresh-state">Summary at page load</p></div>
     <div class="refresh-controls">
       <a href="{{.RefreshToggle}}">Pause live summary</a>
-      <a href="{{.RefreshNow}}">Refresh details</a>
+      <a id="refresh-details" href="{{.RefreshNow}}">Refresh details</a>
     </div>
   </div>
+  <p class="sr-only" id="live-announcement" role="status"></p>
   {{template "live-health" .LiveHealth}}
-  <p class="snapshot"><span>Details captured {{template "time" .AsOf}}</span> <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
+  <p class="snapshot"><span><span id="detail-snapshot-label">Details captured</span> {{template "time" .AsOf}}</span> <a href="{{.UnhealthyURL}}">View unhealthy items</a></p>
 </section>
 {{else}}
 <section class="hero {{.Tone}}" aria-labelledby="overview-title">
