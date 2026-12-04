@@ -3,9 +3,9 @@ module github.com/zekihan/argus
 go 1.27.4
 
 require (
-	github.com/zekihan/go-commons v1.4.1
+	github.com/zekihan/go-commons v1.4.2
 	golang.org/x/crypto v0.59.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
