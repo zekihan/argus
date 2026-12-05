@@ -146,6 +146,7 @@ func buildRunner(
 	deps := checks.Deps{API: client, Logger: logger, Metrics: reg}
 	if db != nil {
 		deps.Ledger = state.New(db)
+		deps.Store = db
 	}
 	built, err := checks.Build(cfg, deps)
 	if err != nil {

@@ -45,10 +45,13 @@ func (c Certificate) status() CertificateStatus {
 
 func (c Certificate) key() string { return c.Metadata.Namespace + "/" + c.Metadata.Name }
 
-// CertificateRequest carries only the CSR outcome and the public certificate.
+// CertificateRequest carries only the CSR, its outcome and the public certificate.
 type CertificateRequest struct {
 	Metadata kube.Metadata `json:"metadata"`
-	Status   struct {
+	Spec     struct {
+		Request string `json:"request"`
+	} `json:"spec"`
+	Status struct {
 		Certificate string           `json:"certificate"`
 		Conditions  []kube.Condition `json:"conditions"`
 	} `json:"status"`

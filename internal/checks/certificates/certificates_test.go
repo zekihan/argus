@@ -323,7 +323,7 @@ func renewal(t *testing.T, certs ...Certificate) (int, map[string]string, *check
 	t.Helper()
 	root := decode[Certificate](t, rootJSON)
 	root.Spec.IssuerRef.Name = "selfsigned-ca-issuer"
-	h := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: append([]Certificate{root}, certs...)}}), monitorNow).
+	h := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: append([]Certificate{root}, certs...)}}, nil), monitorNow).
 		Refresh(t)
 	_, e := h.Get(t, Route)
 	if checktest.Parity(e, "ready", "renewal", "expiry", "inventory") {
@@ -383,7 +383,7 @@ func TestRenewalEndpoint(t *testing.T) {
 func TestCertificateReadinessGrace(t *testing.T) {
 	cfg := renewalsConfig()
 	cfg.NotReadySeconds = 20
-	check := NewRenewals(cfg, nil)
+	check := NewRenewals(cfg, nil, nil)
 	for _, tc := range []struct {
 		name        string
 		age         time.Duration
@@ -465,7 +465,7 @@ func TestIssuerAndRequestDetail(t *testing.T) {
 			Requests:       []CertificateRequest{older, failed},
 		},
 	}
-	h := checktest.New(NewRenewals(renewalsConfig(), api), monitorNow).Refresh(t)
+	h := checktest.New(NewRenewals(renewalsConfig(), api, nil), monitorNow).Refresh(t)
 	_, e := h.Get(t, Route+"/web/site")
 	if e.Results["issuer"] != "not_ready(letsencrypt)" ||
 		e.Results["request"] != "failed(revision 3)" ||
@@ -483,7 +483,7 @@ func TestIssuerAndRequestDetail(t *testing.T) {
 func TestExpectedCertificateMissing(t *testing.T) {
 	c := renewalsConfig()
 	c.Expected = []config.NamespacedName{{Namespace: "web", Name: "gone"}}
-	h := checktest.New(NewRenewals(c, &renewalsAPI{}), monitorNow).Refresh(t)
+	h := checktest.New(NewRenewals(c, &renewalsAPI{}, nil), monitorNow).Refresh(t)
 	if code, e := h.Get(t, Route+"/web/gone"); code != 503 || e.Results["ready"] != "missing" {
 		t.Fatal(e)
 	}
@@ -651,7 +651,7 @@ func TestExpectedCertificateUnderAnExcludedIssuerIsReported(t *testing.T) {
 	root.Spec.IssuerRef.Name = "selfsigned-ca-issuer"
 	root.Status.Conditions[0].Status = "False"
 	root.Status.Conditions[0].LastTransitionTime = "2026-10-01T00:00:00Z"
-	h := checktest.New(NewRenewals(c, &renewalsAPI{sample: Sample{Certificates: []Certificate{root}}}), monitorNow).
+	h := checktest.New(NewRenewals(c, &renewalsAPI{sample: Sample{Certificates: []Certificate{root}}}, nil), monitorNow).
 		Refresh(t)
 	if code, e := h.Get(
 		t,

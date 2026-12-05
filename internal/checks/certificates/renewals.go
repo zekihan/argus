@@ -70,10 +70,17 @@ func (a API) Collect(ctx context.Context) (Sample, error) {
 type Renewals struct {
 	config config.Certificates
 	api    Collector
+	keys   KeyRecorder
+
+	// When each listed key was last written. The runner serializes
+	// collection calls.
+	recorded map[string]time.Time
 }
 
-func NewRenewals(c config.Certificates, api Collector) *Renewals {
-	return &Renewals{config: c, api: api}
+// NewRenewals returns the certificates check. A non-nil keys records every
+// cert-manager public key for the ct check.
+func NewRenewals(c config.Certificates, api Collector, keys KeyRecorder) *Renewals {
+	return &Renewals{config: c, api: api, keys: keys, recorded: map[string]time.Time{}}
 }
 
 func (r *Renewals) Name() string { return "certificates" }
@@ -96,6 +103,7 @@ func (r *Renewals) Collect(
 	}
 	// Evaluate after reading: objects updated during the read are not "future".
 	now := clock()
+	r.recordKeys(ctx, sample.Requests, now)
 	return []result.Collection{r.Evaluate(sample, now)}, nil
 }
 

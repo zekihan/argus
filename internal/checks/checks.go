@@ -12,6 +12,7 @@ import (
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/runner"
+	"github.com/zekihan/argus/internal/store"
 )
 
 // Deps are the shared dependencies of every check.
@@ -23,6 +24,8 @@ type Deps struct {
 	// ReadOnly checks never write: argus once evaluates against stored state.
 	ReadOnly bool
 	Ledger   pgbackrest.Persistence
+	// Store is the SQLite store, or nil when none is configured.
+	Store *store.Store
 }
 
 // Built is one constructed check with its schedule.

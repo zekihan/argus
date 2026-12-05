@@ -89,7 +89,7 @@ func assertRenewalIssuerNA(t *testing.T, group, kind string) {
 	t.Helper()
 	cert := decode[Certificate](t, siteJSON)
 	cert.Spec.IssuerRef.Group, cert.Spec.IssuerRef.Kind = group, kind
-	if _, e := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{cert}}}), monitorNow).
+	if _, e := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{cert}}}, nil), monitorNow).
 		Refresh(t).
 		Get(t, Route+"/web/site"); e.Results["issuer"] != result.NA {
 		t.Fatal(e.Results)
@@ -109,7 +109,7 @@ func assertBadRequests(t *testing.T) {
 		`{"metadata":{"namespace":"web","annotations":{"cert-manager.io/certificate-revision":"4"},"ownerReferences":[{"kind":"Certificate","uid":"site-uid","controller":true}]},
 		"status":{"conditions":[{"type":"InvalidRequest","status":"True","message":"secret-invalid"}]}}`,
 	)
-	h := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{decode[Certificate](t, siteJSON)}, Requests: []CertificateRequest{denied, invalid}}}), monitorNow).
+	h := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{decode[Certificate](t, siteJSON)}, Requests: []CertificateRequest{denied, invalid}}}, nil), monitorNow).
 		Refresh(t)
 	if _, e := h.Get(t, Route+"/web/site"); e.Results["request"] != "invalid(revision 4)" {
 		t.Fatal(e.Results)
@@ -137,7 +137,7 @@ func assertExpiryTimestamps(t *testing.T) {
 			),
 		),
 	)
-	if _, e := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{expired}}}), monitorNow).
+	if _, e := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{expired}}}, nil), monitorNow).
 		Refresh(t).
 		Get(t, Route+"/web/site"); e.Results["ready"] != "not_ready" ||
 		e.Results["expiry"] != "expired" ||
@@ -147,7 +147,7 @@ func assertExpiryTimestamps(t *testing.T) {
 	bad := "not-a-time"
 	broken := decode[Certificate](t, siteJSON)
 	broken.Status.NotAfter, broken.Status.RenewalTime = &bad, &bad
-	if _, e := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{broken}}}), monitorNow).
+	if _, e := checktest.New(NewRenewals(renewalsConfig(), &renewalsAPI{sample: Sample{Certificates: []Certificate{broken}}}, nil), monitorNow).
 		Refresh(t).
 		Get(t, Route+"/web/site"); e.Results["expiry"] != "invalid_timestamp" ||
 		e.Results["renewal"] != "invalid_timestamp" {

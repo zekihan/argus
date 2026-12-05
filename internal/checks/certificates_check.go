@@ -8,9 +8,14 @@ import (
 
 func init() {
 	register("certificates", func(cfg config.Config, deps Deps) (runner.Check, error) {
+		var keys certificates.KeyRecorder
+		if deps.Store != nil && !deps.ReadOnly {
+			keys = deps.Store
+		}
 		return certificates.NewRenewals(
 			*cfg.Checks.Certificates,
 			certificates.API{Client: deps.API},
+			keys,
 		), nil
 	})
 	register("pki", func(cfg config.Config, deps Deps) (runner.Check, error) {
