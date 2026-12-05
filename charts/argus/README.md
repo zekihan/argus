@@ -212,12 +212,13 @@ Enable `checks.ct` with `domains` to poll Cert Spotter for every certificate
 issued for those domains and their subdomains. An issuance passes when its key
 is one cert-manager requested or holds (the certificates check records these
 in the store from CertificateRequests), or when a `cloudflareIssuers` issuer
-issued it for names that all match `cloudflareNames`. Anything else is an item
+issued it for names that are all listed in `cloudflareNames` (compared
+literally: `*.example.com` is the wildcard name itself, not every host under it). Anything else is an item
 of `/v1/ct`, keyed by the certificate's SHA-256, after `keyGraceSeconds`. It
 stays failing until it expires or its SHA-256 is listed in `acknowledged`.
 The check pages per item through the built-in `ct` policy. A forged
-certificate from a Cloudflare issuer for a proxied name is indistinguishable
-from Cloudflare's own and is not caught.
+certificate from a Cloudflare issuer for exactly those names is
+indistinguishable from Cloudflare's own and is not caught.
 
 ## Compatibility
 

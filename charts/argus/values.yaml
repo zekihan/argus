@@ -198,10 +198,11 @@ checks:
     # The feed fails once no poll has reached its end for this long.
     maxStalenessSeconds: 14400
     # Cloudflare edge certificates: an issuance from one of these issuers
-    # (Cert Spotter's friendly names) whose every name matches cloudflareNames
+    # (Cert Spotter's friendly names) whose every name is in cloudflareNames
     # is ignored. Universal SSL uses [Let's Encrypt, Google Trust Services, SSL.com].
     cloudflareIssuers: []
-    # Proxied names: exact names or single-label wildcards such as *.example.com.
+    # The names on the edge's own certificates, compared literally: *.example.com
+    # is the wildcard name itself and does not cover www.example.com.
     cloudflareNames: []
     # SHA-256 of reviewed certificates that no longer fail.
     acknowledged: []

@@ -132,7 +132,7 @@ func TestGraceRaceAndAttackerCertificate(t *testing.T) {
 	requireTargets(t, c, certAttacker)
 	requireResult(t, c, certAttacker, "key", "unknown_key")
 	requireResult(t, c, certAttacker, "issuer", result.OK)
-	requireResult(t, c, certAttacker, "names", "unproxied_name(vpn.int.example.com)")
+	requireResult(t, c, certAttacker, "names", "unproxied_name(vpn.int.example.com, more 1)")
 	if c.Values["knownKey"] != 1 {
 		t.Fatalf("values=%v", c.Values)
 	}
@@ -161,14 +161,18 @@ func TestCloudflareRuleAndNewIssuer(t *testing.T) {
 		issuance("4", hash("4"), hash("d"), letsEnc, "*.www.example.com", "a.www.example.com"),
 		issuance("5", hash("5"), hash("e"), letsEnc),
 		issuance("6", hash("7"), hash("f"), "Evil <CA>; x", "www.example.com"),
+		// The "*.example.com" pattern is the edge's own wildcard name; it does
+		// not cover the hosts under it.
+		issuance("7", hash("8"), hash("9"), letsEnc, "app.example.com"),
 	}
 	c := f.mustCollect()
-	if c.Values["cloudflare"] != 2 || c.Values["pending"] != 4 {
+	if c.Values["cloudflare"] != 2 || c.Values["pending"] != 5 {
 		t.Fatalf("values=%v", c.Values)
 	}
 	f.advance(3 * time.Hour)
 	c = f.mustCollect()
-	requireTargets(t, c, hash("4"), hash("5"), certSectigo, hash("7"))
+	requireTargets(t, c, hash("4"), hash("5"), certSectigo, hash("7"), hash("8"))
+	requireResult(t, c, hash("8"), "names", "unproxied_name(app.example.com)")
 	requireResult(t, c, certSectigo, "issuer", "unexpected_issuer(Sectigo)")
 	requireResult(t, c, certSectigo, "names", result.OK)
 	requireResult(t, c, hash("4"), "names", "unproxied_name(*.www.example.com, more 1)")

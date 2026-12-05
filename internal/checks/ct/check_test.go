@@ -184,7 +184,7 @@ func baseConfig() config.CT {
 		KeyGraceSeconds:     3 * 3600,
 		MaxStalenessSeconds: 4 * 3600,
 		CloudflareIssuers:   []string{letsEnc, "Google Trust Services", "SSL.com"},
-		CloudflareNames:     []string{"example.com", "*.example.com"},
+		CloudflareNames:     []string{"example.com", "*.example.com", "www.example.com"},
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"context"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -39,8 +38,6 @@ const (
 // Every finding fails the key dimension; issuer and names say why
 // Cloudflare's edge does not account for it.
 var dimensions = []string{"key", issuerDimension, "names"}
-
-var dnsLabel = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
 
 // Persistence is the store the check keeps its feed position and tracked
 // issuances in, and where the certificates check records cert-manager keys.
@@ -336,24 +333,12 @@ func (c *Check) unproxied(names []string) []string {
 	return out
 }
 
-// proxied matches a name against the patterns: an exact name, or "*.zone"
-// for exactly one valid DNS label under zone. A wildcard name only matches
-// the same wildcard pattern.
+// proxied reports whether a name is one of the patterns, compared literally.
+// Cloudflare's edge certificates carry the wildcard itself ("*.zone"), so a
+// wildcard pattern matches only that name, never a host under it: a forged
+// certificate for one host must not pass as an edge certificate.
 func (c *Check) proxied(name string) bool {
-	for _, pattern := range c.patterns {
-		if name == pattern {
-			return true
-		}
-		zone, wildcard := strings.CutPrefix(pattern, "*")
-		if !wildcard {
-			continue
-		}
-		label, under := strings.CutSuffix(name, zone)
-		if under && dnsLabel.MatchString(label) {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.patterns, name)
 }
 
 func (c *Check) finding(row store.CTIssuance) result.Item {
