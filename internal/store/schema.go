@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	schemaVersion = 3
+	schemaVersion = 4
 	schemaKey     = "schemaVersion"
 	minReaderKey  = "minReaderVersion"
 	importKey     = "ledgerImportCount"
@@ -68,6 +68,21 @@ var migrations = [...]string{
 	);
 	CREATE INDEX outbox_order ON outbox (created_at, id);`,
 	`ALTER TABLE samples ADD COLUMN timings TEXT;`,
+	`CREATE TABLE ct_keys (
+		pubkey_sha256 TEXT PRIMARY KEY, first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL
+	);
+
+	CREATE TABLE ct_cursors (
+		domain TEXT PRIMARY KEY, after_id TEXT NOT NULL, created_at INTEGER NOT NULL, synced_at INTEGER
+	);
+
+	CREATE TABLE ct_issuances (
+		cert_sha256 TEXT PRIMARY KEY, issuance_id TEXT NOT NULL, domain TEXT NOT NULL,
+		pubkey_sha256 TEXT NOT NULL, issuer TEXT NOT NULL, dns_names TEXT NOT NULL,
+		not_before INTEGER NOT NULL, not_after INTEGER NOT NULL, discovered_at INTEGER NOT NULL,
+		flagged_at INTEGER
+	);
+	CREATE INDEX ct_issuances_expiry ON ct_issuances (not_after);`,
 }
 
 func readVersion(ctx context.Context, db *sql.DB) (int, error) {
