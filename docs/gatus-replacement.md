@@ -640,6 +640,8 @@ hour, since expiry is days away.
 | `upstream`, `stale` | stale repositories | 6 h | first failure, quiet | first success | none |
 | `upstream`, `collection` | GitHub or Codeberg unreachable, rate-limited or erroring | 6 h, with failure backoff | 6 h of continuous failure, at least 2 failed passes | first success | none |
 | `service` | `pipeline` (CT 116 services and alerting path) | 1 min | 5 min | 3 min | none |
+| `ct` | Certificate Transparency issuances | 15 min | first failure (`minFailures: 1`) | first success | none |
+| `ct`, `collection` | Cert Spotter unreachable or erroring | 15 min | 1 h of continuous failure, at least 2 failed passes | first success | none |
 
 "Collection" means the Argus collection's existing interval. Reminders are daily, except weekly
 for `stale`.
@@ -773,6 +775,9 @@ Longhorn inventory doesn't expect a backup of it.
 | `outbox` | unacknowledged messages | until acknowledged |
 | `ledger` | the pgBackRest evidence entries (design.md's `{version, entries}` content) | always |
 | `meta` | schema version, `minReaderVersion`, ledger import marker, Telegram credential fingerprint, per-scope modes, last weekly message | always |
+| `ct_keys` | SPKI SHA-256 of keys cert-manager requested or issued, first and last seen | always |
+| `ct_cursors` | per CT domain: last issuance id, first page time, last sync | always |
+| `ct_issuances` | tracked CT issuances with discovery and failure times | until the certificate expires |
 
 - **Size.** Most collections sample every minute (only `hosts` is slower), so storing every sample
   of every item would be over 5 million rows a week. Instead:

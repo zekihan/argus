@@ -196,6 +196,7 @@ been observed. After a restart, the value `observedSinceSeconds` says how long h
 | `/v1/pbs/backups` | plus `inventory`: groups present but neither expected nor excluded, and expected groups that are missing. An empty expected list monitors every non-excluded group | counts | PBS admin API |
 | `/v1/cronjobs/{ns}/{name}` | parity: `schedule` (suspended), `last_success` (within max age). Detail: `last_run` (latest Job failed or overran), `active` (stuck runs), `failures` (consecutive failed Jobs) | last success/schedule, age, active, failed count | dmarc/mailvault freshness, generalised |
 | `/v1/certificates/{ns}/{name}` | parity: `ready` (not ready > 1h), `renewal` (overdue > 24h), `expiry` (< 14 days). Detail: `issuer` (issuer Ready), `request` (latest CertificateRequest failed or denied) | notAfter, days left, renewal time, revision | `certificate_monitor.py` `/renewals` |
+| `/v1/ct/{certSHA256}` | Certificate Transparency issuances for the configured domains, from Cert Spotter. An issuance is ignored when its public key matches one cert-manager requested or holds, or when its issuer is a configured Cloudflare edge issuer **and** every DNS name matches a configured proxied pattern. An unknown key is pending for `keyGraceSeconds` (default 3h), so a renewal whose CertificateRequest is not yet seen doesn't fire. Anything else fails: `key` (`unknown_key`, or `matched_after_grace` when the key appears later), `issuer` (`unexpected_issuer(name)` when it is not an edge issuer), `names` (`unproxied_name(host[, more N])`, `no_names`). A failing issuance stays failing until its SHA-256 is acknowledged in config or it expires. The aggregate adds `feed`: `stale`, `not_synced` or `rate_limited(domain, age, max)` once a domain hasn't reached the end of its feed within `maxStalenessSeconds` (default 4h) | domain, issuance id, key and issuer, DNS names, validity, discovery and failure times; per domain the last sync and its age | **new** |
 | `/v1/pki` (the service profile, `certificate_monitor.py` `/certificates`) | per certificate under `selfsigned-ca-issuer`: `ready`, `readiness_generation`, `expiry`, `ca_key_pinned`, `issuer_lifetime` and `ca_renewal` with the service's 90-day margin (180 days of root headroom); plus `issuer_present`, `inventory`, `root_pin` (fingerprint or reviewed SPKI, from CertificateRequests) and `bundles` (trust-manager Synced at current generation) | days left, renewal time, root fingerprint | `certificate_monitor.py` `/certificates` |
 | `pki-lifecycle` (CLI only, `argus once`) | exactly `check_postgres_certificates.py`: the same per-certificate assertions with its 30-day margin (120 days of headroom); no pin, bundles or inventory, so it works from an offline snapshot | as above | the CLI |
 | `/v1/externalsecrets/{ns}/{name}` | `ready`, `synced` (generation), `refresh` (overdue), `store` (referenced store Ready) | refresh age and interval | `sync_monitor.py` |
@@ -330,6 +331,8 @@ The chart renders RBAC from the enabled checks; a disabled check gets no permiss
   - `postgresclusters`, for inventory drift;
   - cert-manager `certificates`, `certificaterequests` (CSRs and public certificates only), `issuers`
     and `clusterissuers`; trust-manager `bundles`;
+    the certificates check also records the SPKI SHA-256 of each approved CSR and issued leaf in the
+    store, which the `ct` check matches against Certificate Transparency;
   - ESO `externalsecrets`, `clusterexternalsecrets`, `secretstores` and `clustersecretstores`.
 - **Namespace Roles** (list), only where pod or controller specs would otherwise be readable
   cluster-wide:
@@ -641,3 +644,34 @@ These supersede decisions here:
 - The API's single Gatus consumer becomes per-consumer tokens, plus unauthenticated `ui` and `public`
   listeners (*Keep backrestwatch's security posture*).
 - The `workloads` check is dropped, because vmalert covers it.
+
+**Certificate Transparency (owner decision, 2026-12-05):** a new `ct` check watches public CT logs
+for certificates issued for the homelab's domains, so a mis-issued or attacker-obtained certificate
+pages instead of going unnoticed. It polls Cert Spotter's v1 issuances API
+(`api.certspotter.com:443`, optional API token from a Secret) per domain with subdomains, at most
+every 15 minutes, honors `Retry-After` (an empty page returns an hour unauthenticated), pages with
+`after` and stores each domain's last issuance id with the page in one transaction, so a restart
+neither repeats nor skips issuances.
+- **Known keys.** Argus has no Secret access, so the certificates check records keys from
+  CertificateRequests: the CSR of an approved, not denied request, after its signature verifies,
+  and the issued leaf. Keys are kept after their certificates rotate. An unknown key gets a grace
+  period and is re-evaluated each pass, which covers the race between a renewal's issuance
+  appearing in CT and Argus seeing its request.
+- **Cloudflare edge certificates.** Cloudflare issues proxied-host certificates from Let's
+  Encrypt, Google Trust Services and SSL.com with its own keys. They pass only when the issuer is a
+  configured edge issuer and every DNS name is inside the configured proxied patterns (exact name or
+  `*.zone` matching one label).
+- **Findings latch.** A failing issuance is keyed by its certificate SHA-256 and stays failing until
+  it is listed in `acknowledged` or expires. Expired issuances are dropped from the store.
+- **Fail closed.** API errors, 401/403, malformed responses, an unreadable token, a store failure or
+  more than 10,000 tracked issuances fail `collection`. A rate limit (HTTP 429 or the `rate_limited`
+  error code) backs off for `Retry-After` or 30 minutes; it fails `feed` once the domain hasn't
+  synced within `maxStalenessSeconds`. The `ct` policy pages on the first failing issuance; a
+  `collection` failure pages after an hour and two failed passes.
+- **Known limit.** A forged Let's Encrypt, Google Trust Services or SSL.com certificate for a name
+  inside the Cloudflare-proxied set is indistinguishable from an edge certificate and is not
+  caught. Keep `cloudflareNames` to the names that really are proxied.
+- **First deployment.** Certificates issued before the check ran, whose CertificateRequests have
+  since been deleted, and public certificates not issued by cert-manager surface as findings.
+  Review and acknowledge them once.
+- The check needs the store and the certificates check, and doesn't run under `argus once`.
