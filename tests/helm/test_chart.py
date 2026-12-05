@@ -293,6 +293,8 @@ class ChartTests(unittest.TestCase):
                 expected.update(tokenFile="/var/run/argus-pbs/token", caFile="/config/pbs-ca.pem")
             if name == "upstreams":
                 expected.update(enabled=True, githubTokenFile="/etc/argus/github/token")
+            if name == "ct":
+                expected.update(apiTokenFile="/etc/argus/certspotter/token")
             self.assertEqual(config["checks"][name], expected, name)
 
     def test_probe_groups_mounts_egress_and_checksum(self):
@@ -320,6 +322,7 @@ class ChartTests(unittest.TestCase):
             ("probe-identity-allowed", "/etc/argus/probe-identities/allowed", "argus-probe-mtls"),
             ("probe-oauth-authelia", "/etc/argus/probe-oauth/authelia", "argus-probe-oauth"),
             ("github", "/etc/argus/github", "argus-upstreams"),
+            ("certspotter", "/etc/argus/certspotter", "argus-certspotter"),
         ):
             self.assertEqual(mounts[name]["mountPath"], path)
             self.assertTrue(mounts[name]["readOnly"])
@@ -717,6 +720,44 @@ class ChartTests(unittest.TestCase):
                 [HELM, "template", "argus", str(CHART), "-n", "argus", "-f", f.name, "--set", "networkPolicy.sshPeers[0].cidr=198.51.100.0/24", "--set", "networkPolicy.sshPeers[0].port=22"],
                 check=True, text=True, capture_output=True).stdout) if d], "NetworkPolicy")[0]["spec"]
             self.assertEqual(policy["egress"][-1]["to"], [{"ipBlock": {"cidr": "198.51.100.0/24"}}])
+
+    def test_ct_needs_store_and_certificates_and_gets_its_own_egress(self):
+        values = all_checks_values()
+        values["checks"]["ct"] = {"enabled": True, "domains": ["example.com"]}
+        no_certificates = copy.deepcopy(values)
+        no_certificates["store"] = {"enabled": True}
+        no_certificates["checks"]["certificates"]["enabled"] = False
+        for candidate, message in (
+            (values, "checks.ct requires store.enabled"),
+            (no_certificates, "checks.ct requires checks.certificates"),
+        ):
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as f:
+                yaml.safe_dump(candidate, f)
+                f.flush()
+                result = run("-f", f.name)
+            self.assertNotEqual(result.returncode, 0, message)
+            self.assertIn(message, result.stderr)
+        values["store"] = {"enabled": True}
+        docs = render_values(values)
+        config = config_of(docs)
+        self.assertEqual(config["checks"]["ct"], {
+            "domains": ["example.com"], "keyGraceSeconds": 10800, "maxStalenessSeconds": 14400,
+            "cloudflareIssuers": [], "cloudflareNames": [], "acknowledged": [],
+        })
+        check_config(config)
+        pod = pod_of(docs)
+        self.assertNotIn("certspotter", {volume["name"] for volume in pod["volumes"]})
+        egress = kind(docs, "NetworkPolicy")[0]["spec"]["egress"]
+        public_https = {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]}},
+                               {"ipBlock": {"cidr": "2000::/3"}}],
+                        "ports": [{"protocol": "TCP", "port": 443}]}
+        self.assertIn(public_https, egress)
+        self.assertNotIn(public_https, kind(render(values=ALL_CHECKS), "NetworkPolicy")[0]["spec"]["egress"])
+        values["ct"] = {"existingSecret": "argus-certspotter"}
+        docs = render_values(values)
+        self.assertEqual(config_of(docs)["checks"]["ct"]["apiTokenFile"], "/etc/argus/certspotter/token")
+        volumes = {volume["name"]: volume for volume in pod_of(docs)["volumes"]}
+        self.assertEqual(volumes["certspotter"]["secret"]["items"], [{"key": "token", "path": "token"}])
 
     def test_required_values_fail_closed(self):
         for args, message in (

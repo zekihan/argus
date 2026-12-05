@@ -31,6 +31,7 @@ const (
 	policyBackups      = "backups"
 	policyUpstream     = "upstream"
 	policyDomain       = "domain"
+	policyCT           = "ct"
 	checkUpstreams     = "upstreams"
 )
 
@@ -164,6 +165,14 @@ func builtinPolicies() map[string]Policy {
 		"stale":      {Notify: NotifyQuiet, ReminderSeconds: new(7 * 24 * 60 * 60)},
 		"collection": {MinFailures: new(2), AfterSeconds: new(6 * 60 * 60)},
 	}
+	// A finding has already waited out the key grace period, so it pages on
+	// its first sample. One failed Cert Spotter request does not page; the
+	// feed dimension bounds how long polls may fail before coverage is lost.
+	ct := policy(0, 0)
+	ct.Failure.MinFailures = 1
+	ct.Dimensions = map[string]DimensionOverride{
+		"collection": {MinFailures: new(2), AfterSeconds: new(60 * 60)},
+	}
 	return map[string]Policy{
 		"ingress":          policy(3*time.Minute, 2*time.Minute),
 		"fast":             policy(3*time.Minute, 2*time.Minute),
@@ -177,6 +186,7 @@ func builtinPolicies() map[string]Policy {
 		"quick":            policy(time.Minute, 0),
 		policyDomain:       policy(time.Hour, 0),
 		"upstream":         upstream,
+		policyCT:           ct,
 	}
 }
 
@@ -432,13 +442,14 @@ var defaultCheckPolicies = map[string]string{
 	"argocd":           policyCluster,
 	"pbs":              policyBackups,
 	checkUpstreams:     policyUpstream,
+	checkCT:            policyCT,
 }
 
 func (c EnabledCheck) Alerts() AlertSettings {
 	a := c.AlertSettings
 	a.Alert = orDefaultString(a.Alert, defaultCheckPolicies[c.Name])
 	defaultUnit := UnitCollection
-	if c.Name == checkUpstreams {
+	if c.Name == checkUpstreams || c.Name == checkCT {
 		defaultUnit = UnitItem
 	}
 	a.AlertUnit = orDefaultString(a.AlertUnit, defaultUnit)
@@ -450,7 +461,8 @@ func (c EnabledCheck) Alerts() AlertSettings {
 }
 
 func (c EnabledCheck) UsesKubernetes() bool {
-	return c.Name != policyHosts && c.Name != "doh" && c.Name != "pbs" && c.Name != checkUpstreams
+	return c.Name != policyHosts && c.Name != "doh" && c.Name != "pbs" &&
+		c.Name != checkUpstreams && c.Name != checkCT
 }
 
 const (

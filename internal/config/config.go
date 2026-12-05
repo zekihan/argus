@@ -295,6 +295,7 @@ type Checks struct {
 	ArgoCD          *ArgoCD          `json:"argocd,omitempty"`
 	PBS             *PBS             `json:"pbs,omitempty"`
 	Upstreams       *Upstreams       `json:"upstreams,omitempty"`
+	CT              *CT              `json:"ct,omitempty"`
 }
 
 type Config struct {
@@ -677,6 +678,12 @@ func (c *Config) Enabled() []EnabledCheck {
 		func() (Schedule, AlertSettings) { return k.Upstreams.Schedule, k.Upstreams.AlertSettings },
 		func() error { return k.Upstreams.validate() },
 	)
+	add(
+		k.CT != nil,
+		checkCT,
+		func() (Schedule, AlertSettings) { return k.CT.Schedule, k.CT.AlertSettings },
+		func() error { return k.CT.validate() },
+	)
 	return out
 }
 
@@ -697,6 +704,9 @@ func (c *Config) applyDefaultsRest() {
 	if p := k.PBS; p != nil && p.MaxAgeSeconds == 0 {
 		p.MaxAgeSeconds = defaultPBSMaxAgeSeconds
 	}
+	if x := k.CT; x != nil {
+		x.applyDefaults(c)
+	}
 }
 
 // validateChecks validates each enabled check's timing and configuration.
@@ -708,8 +718,8 @@ func (c *Config) validateChecks() error {
 	}
 	for _, check := range c.Enabled() {
 		interval, timeout, maxAge := c.Timing(check.Schedule)
-		// Upstreams validates its separate HTTP request timeout.
-		if check.Name != checkUpstreams {
+		// Upstreams and ct validate their separate HTTP request timeouts.
+		if check.Name != checkUpstreams && check.Name != checkCT {
 			if err := timing(
 				check.Name+".",
 				interval,
@@ -725,6 +735,11 @@ func (c *Config) validateChecks() error {
 		}
 		if check.Name == policyHosts {
 			if err := validateHosts(c.Checks.Hosts, timeout); err != nil {
+				return err
+			}
+		}
+		if check.Name == checkCT {
+			if err := c.Checks.CT.validateDependencies(c); err != nil {
 				return err
 			}
 		}

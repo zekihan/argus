@@ -118,6 +118,31 @@ const maxNameLength = 253
 // outside a conservative set are replaced and the value is capped.
 func Name(s string) Param { return Param{SafeName(s)} }
 
+var (
+	hostUnsafe    = regexp.MustCompile(`[^a-z0-9.*_-]`)
+	displayUnsafe = regexp.MustCompile(`[^A-Za-z0-9 ._'&-]`)
+)
+
+// Host formats a DNS name from a certificate, keeping a leading wildcard.
+// Characters outside a DNS name are replaced and the value is capped.
+func Host(s string) Param { return Param{HostName(s)} }
+
+// HostName sanitizes a DNS name from a certificate for results and values.
+func HostName(s string) string {
+	return hostUnsafe.ReplaceAllString(s[:min(len(s), maxNameLength)], "_")
+}
+
+const maxDisplayLength = 64
+
+// Display formats a short third-party display name, such as a certificate
+// authority's curated name: letters, digits, spaces and ._'&- only, capped.
+func Display(s string) Param { return Param{DisplayName(s)} }
+
+// DisplayName sanitizes a third-party display name for results and values.
+func DisplayName(s string) string {
+	return strings.TrimSpace(displayUnsafe.ReplaceAllString(s[:min(len(s), maxDisplayLength)], "_"))
+}
+
 var jsonPathUnsafe = regexp.MustCompile(`[^A-Za-z0-9._@\[\]-]`)
 
 // JSONPath formats a configured probe assertion path, including array indices.

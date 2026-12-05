@@ -67,6 +67,10 @@ networkPolicy:
 | `checks.upstreams.catalog` | inline repository entries for the upstream check |
 | `upstreams.existingSecret`, `secretKey` | GitHub token Secret required for monitored public GitHub entries. The key defaults to `token` |
 | `networkPolicy.probeEgress` | additive target and port rules for probe groups and upstreams |
+| `checks.ct.domains`, `cloudflareIssuers`, `cloudflareNames`, `acknowledged` | Certificate Transparency: domains searched with their subdomains, the Cloudflare edge rule and reviewed certificate SHA-256s; requires `store.enabled` and `checks.certificates` |
+| `checks.ct.keyGraceSeconds`, `maxStalenessSeconds`, `maxPagesPerPoll`, `requestTimeoutSeconds` | 3 h, 4 h, 5 pages and 30 s; `intervalSeconds` defaults to and must be at least 900 |
+| `ct.existingSecret`, `secretKey` | optional Cert Spotter API key Secret; the key defaults to `token`. Without it the check polls unauthenticated |
+| `networkPolicy.ctEgress` | public HTTPS (IPv4 outside RFC 1918, and `2000::/3`) on TCP 443 for api.certspotter.com, rendered only while `checks.ct` is enabled; set `[]` when `extraEgress` already allows it |
 | `serviceAccount.*`, `rbac.create` | dedicated account; RBAC from enabled checks |
 | `networkPolicy.*` | ingress TCP 8443 from `ingressFrom`; egress to `apiPeers`, DNS, and TCP to each host (IPv4 addresses are derived, others need `sshPeers`) |
 | `networkPolicy.uiIngressFrom`, `publicIngressFrom` | peers for TCP 8080 and 8081 when the respective listener is enabled; empty lists grant no access through this policy |
@@ -201,6 +205,19 @@ The built-in gates `internet` and `apiserver` follow `alerting.mode` unless
 `alerting.modes` names them exactly. Set `internet: shadow` alongside
 `probes/*: shadow` to stage public probes and their gate together. Each
 dependent's mode must be at least as quiet as the gates it depends on.
+
+## Certificate Transparency
+
+Enable `checks.ct` with `domains` to poll Cert Spotter for every certificate
+issued for those domains and their subdomains. An issuance passes when its key
+is one cert-manager requested or holds (the certificates check records these
+in the store from CertificateRequests), or when a `cloudflareIssuers` issuer
+issued it for names that all match `cloudflareNames`. Anything else is an item
+of `/v1/ct`, keyed by the certificate's SHA-256, after `keyGraceSeconds`. It
+stays failing until it expires or its SHA-256 is listed in `acknowledged`.
+The check pages per item through the built-in `ct` policy. A forged
+certificate from a Cloudflare issuer for a proxied name is indistinguishable
+from Cloudflare's own and is not caught.
 
 ## Compatibility
 

@@ -6,6 +6,7 @@
 {{- $pbs := .Values.checks.pbs.enabled -}}
 {{- $probes := .Values.probes -}}
 {{- $github := and .Values.checks.upstreams.enabled .Values.upstreams.existingSecret -}}
+{{- $certspotter := and .Values.checks.ct.enabled .Values.ct.existingSecret -}}
 {{- if and $pbs (not .Values.pbs.existingSecret) -}}
 {{- fail "pbs.existingSecret must name the PBS token Secret when checks.pbs is enabled" -}}
 {{- end -}}
@@ -124,6 +125,11 @@ spec:
               mountPath: /etc/argus/github
               readOnly: true
             {{- end }}
+            {{- if $certspotter }}
+            - name: certspotter
+              mountPath: /etc/argus/certspotter
+              readOnly: true
+            {{- end }}
             {{- if .Values.store.enabled }}
             - name: data
               mountPath: /data
@@ -233,6 +239,15 @@ spec:
             defaultMode: 0440
             items:
               - key: {{ .Values.upstreams.secretKey | quote }}
+                path: token
+        {{- end }}
+        {{- if $certspotter }}
+        - name: certspotter
+          secret:
+            secretName: {{ .Values.ct.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.ct.secretKey | quote }}
                 path: token
         {{- end }}
         {{- if .Values.store.enabled }}

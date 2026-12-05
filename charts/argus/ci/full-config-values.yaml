@@ -541,6 +541,35 @@
           "comment": "Private fixture"
         }
       ]
+    },
+    "ct": {
+      "enabled": true,
+      "intervalSeconds": 1800,
+      "requestTimeoutSeconds": 20,
+      "collectionTimeoutSeconds": 120,
+      "maxSampleAgeSeconds": 5400,
+      "alert": "ct",
+      "alertUnit": "item",
+      "dependsOn": [],
+      "gate": "ct-fixture",
+      "domains": [
+        "example.com"
+      ],
+      "maxPagesPerPoll": 3,
+      "keyGraceSeconds": 7200,
+      "maxStalenessSeconds": 10800,
+      "cloudflareIssuers": [
+        "Let's Encrypt",
+        "Google Trust Services",
+        "SSL.com"
+      ],
+      "cloudflareNames": [
+        "example.com",
+        "*.example.com"
+      ],
+      "acknowledged": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
     }
   },
   "probes": {
@@ -830,5 +859,9 @@
   "upstreams": {
     "existingSecret": "argus-upstreams",
     "secretKey": "github-token"
+  },
+  "ct": {
+    "existingSecret": "argus-certspotter",
+    "secretKey": "api-key"
   }
 }

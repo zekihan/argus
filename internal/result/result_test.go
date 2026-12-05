@@ -68,6 +68,13 @@ func TestReasonCodesAndParameters(t *testing.T) {
 	if got := ProbeText("a\x00b\ncé"+strings.Repeat("x", 300), 10); got != "a?b c?xxxx" {
 		t.Fatal(got)
 	}
+	if got := Reason(
+		"unproxied_name",
+		Host("*.Evil\"<x>.example.com"),
+		Display("Let's Encrypt <b>, (R3)"+strings.Repeat("x", 80)),
+	); got != "unproxied_name(*._vil__x_.example.com, Let's Encrypt _b__ _R3_"+strings.Repeat("x", 41)+")" {
+		t.Fatal(got)
+	}
 }
 
 func TestItemAndAggregateEnvelopes(t *testing.T) {

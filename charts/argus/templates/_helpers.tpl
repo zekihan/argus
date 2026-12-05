@@ -170,6 +170,17 @@ chart-managed paths, and one section per enabled check.
 {{- $_ := set $copy "githubTokenFile" "/etc/argus/github/token" -}}
 {{- end -}}
 {{- end -}}
+{{- if eq $name "ct" -}}
+{{- if not $.Values.store.enabled -}}
+{{- fail "checks.ct requires store.enabled" -}}
+{{- end -}}
+{{- if not $.Values.checks.certificates.enabled -}}
+{{- fail "checks.ct requires checks.certificates, which records cert-manager keys" -}}
+{{- end -}}
+{{- with $.Values.ct.existingSecret -}}
+{{- $_ := set $copy "apiTokenFile" "/etc/argus/certspotter/token" -}}
+{{- end -}}
+{{- end -}}
 {{- $_ := set $checks $name $copy -}}
 {{- end -}}
 {{- end -}}

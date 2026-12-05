@@ -190,7 +190,7 @@
           "type": "object",
           "additionalProperties": false,
           "patternProperties": {
-            "^(ingress|fast|service|access|hosts|cluster|certificates|backups|cronjobs|quick|domain|upstream)$": {
+            "^(ingress|fast|service|access|hosts|cluster|certificates|backups|cronjobs|quick|domain|upstream|ct)$": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
@@ -1824,6 +1824,111 @@
           "required": [
             "enabled"
           ]
+        },
+        "ct": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              },
+              "uniqueItems": true
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 900,
+              "maximum": 31622400
+            },
+            "collectionTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "maxSampleAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "requestTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "domains": {
+              "type": "array",
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              }
+            },
+            "maxPagesPerPoll": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "keyGraceSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "maxStalenessSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "cloudflareIssuers": {
+              "type": "array",
+              "maxItems": 100,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[ -~]+$"
+              }
+            },
+            "cloudflareNames": {
+              "type": "array",
+              "maxItems": 1000,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^(\\*\\.)?([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              }
+            },
+            "acknowledged": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "required": [
+            "enabled"
+          ]
         }
       }
     },
@@ -1980,11 +2085,69 @@
               "ports"
             ]
           }
+        },
+        "ctEgress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "to": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "minProperties": 1
+                },
+                "minItems": 1
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "protocol": {
+                      "enum": [
+                        "TCP",
+                        "UDP"
+                      ]
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "protocol",
+                    "port"
+                  ]
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "to",
+              "ports"
+            ]
+          }
         }
       },
       "additionalProperties": false
     },
     "upstreams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "secretKey": {
+          "$ref": "#/definitions/secretKey"
+        }
+      }
+    },
+    "ct": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -2234,7 +2397,8 @@
         "cronjobs",
         "quick",
         "domain",
-        "upstream"
+        "upstream",
+        "ct"
       ]
     },
     "probeAssertion": {

@@ -62,6 +62,12 @@ upstreams:
   existingSecret: ""
   secretKey: token
 
+# Optional Secret holding a Cert Spotter API key for checks.ct. Without one the
+# check polls unauthenticated, within Cert Spotter's free hourly budget.
+ct:
+  existingSecret: ""
+  secretKey: token
+
 # The pgBackRest ledger ConfigMap. The chart creates it once with an empty
 # ledger; it is kept on uninstall and never pruned by Argo CD.
 state:
@@ -179,6 +185,26 @@ checks:
     enabled: false
     # requestTimeoutSeconds defaults to 30 and collectionTimeoutSeconds defaults to 180.
     catalog: []
+  # Certificate Transparency through the Cert Spotter API. Requires store.enabled
+  # and checks.certificates, which records cert-manager's public keys. Polls every
+  # intervalSeconds (at least 900) and honors Cert Spotter's Retry-After.
+  ct:
+    enabled: false
+    # Searched with their subdomains, for example [example.com].
+    domains: []
+    # An unknown key alerts only after this long, since CT can list the
+    # precertificate before the certificates check sees the new request.
+    keyGraceSeconds: 10800
+    # The feed fails once no poll has reached its end for this long.
+    maxStalenessSeconds: 14400
+    # Cloudflare edge certificates: an issuance from one of these issuers
+    # (Cert Spotter's friendly names) whose every name matches cloudflareNames
+    # is ignored. Universal SSL uses [Let's Encrypt, Google Trust Services, SSL.com].
+    cloudflareIssuers: []
+    # Proxied names: exact names or single-label wildcards such as *.example.com.
+    cloudflareNames: []
+    # SHA-256 of reviewed certificates that no longer fail.
+    acknowledged: []
 
 service:
   port: 8443
@@ -213,6 +239,18 @@ networkPolicy:
   sshPeers: []
   # Destination and port pairs for probes and upstreams.
   probeEgress: []
+  # Egress for checks.ct to api.certspotter.com:443, rendered only while the
+  # check is enabled. A NetworkPolicy cannot name a host, so the default allows
+  # public HTTPS.
+  ctEgress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "2000::/3"
+      ports:
+        - {protocol: TCP, port: 443}
   extraEgress: []
 
 resources:

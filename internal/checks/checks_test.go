@@ -3,12 +3,14 @@ package checks
 import (
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/runner"
+	"github.com/zekihan/argus/internal/store"
 )
 
 func parse(t *testing.T, json string) config.Config {
@@ -130,5 +132,27 @@ func TestBuildReportsConstructorFailure(t *testing.T) {
 	_, err := Build(parse(t, dohJSON), Deps{Logger: slog.New(slog.DiscardHandler)})
 	if err == nil || err.Error() != "check doh: constructor failed" {
 		t.Fatalf("error = %v, want the constructor failure", err)
+	}
+}
+
+func TestCTNeedsAWritableStore(t *testing.T) {
+	cfg := parse(t, `{"store":{},"checks":{"certificates":{},"ct":{"domains":["example.com"]}}}`)
+	cfg.Checks.Certificates = nil
+	if _, err := Build(cfg, Deps{Logger: slog.New(slog.DiscardHandler)}); err == nil ||
+		!strings.Contains(err.Error(), "check ct:") {
+		t.Fatalf("built ct without a store: %v", err)
+	}
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "argus.db"), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(t.Context()) }()
+	if _, err := Build(cfg, Deps{Store: db, ReadOnly: true}); err == nil {
+		t.Fatal("built ct for argus once")
+	}
+	built, err := Build(cfg, Deps{Store: db})
+	if err != nil || len(built) != 1 || built[0].Check.Name() != "ct" ||
+		built[0].Timing.Interval != 15*time.Minute || Kubernetes(cfg) {
+		t.Fatalf("built = %v, err = %v", built, err)
 	}
 }
