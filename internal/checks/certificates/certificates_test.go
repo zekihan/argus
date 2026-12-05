@@ -380,6 +380,30 @@ func TestRenewalEndpoint(t *testing.T) {
 	}
 }
 
+func TestIssuerExpiryDaysOverrideTheDefault(t *testing.T) {
+	cfg := renewalsConfig()
+	cfg.IssuerExpiryDays = map[string]int{"letsencrypt-shortlived": 2}
+	check := NewRenewals(cfg, nil, nil)
+	for _, tc := range []struct {
+		issuer string
+		left   time.Duration
+		want   string
+	}{
+		{issuer: "letsencrypt-shortlived", left: 3 * day, want: "ok"},
+		{issuer: "letsencrypt-shortlived", left: 36 * time.Hour, want: "expires_soon(left 1.5d)"},
+		{issuer: "letsencrypt", left: 3 * day, want: "expires_soon(left 3.0d)"},
+	} {
+		cert := decode[Certificate](t, siteJSON)
+		cert.Spec.IssuerRef.Name = tc.issuer
+		notAfter := monitorNow.Add(tc.left).Format(time.RFC3339)
+		cert.Status.NotAfter = &notAfter
+		item := check.Evaluate(Sample{Certificates: []Certificate{cert}}, monitorNow).Items[0]
+		if got := item.Results["expiry"]; got != tc.want {
+			t.Errorf("%s with %s left: expiry = %q, want %q", tc.issuer, tc.left, got, tc.want)
+		}
+	}
+}
+
 func TestCertificateReadinessGrace(t *testing.T) {
 	cfg := renewalsConfig()
 	cfg.NotReadySeconds = 20

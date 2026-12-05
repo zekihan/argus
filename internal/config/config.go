@@ -131,6 +131,9 @@ type Certificates struct {
 	NotReadySeconds       int              `json:"notReadySeconds,omitempty"`
 	RenewalOverdueSeconds int              `json:"renewalOverdueSeconds,omitempty"`
 	ExpiryDays            int              `json:"expiryDays,omitempty"`
+	// IssuerExpiryDays overrides ExpiryDays for certificates of the named
+	// issuer, such as short-lived certificates that never hold 14 days.
+	IssuerExpiryDays map[string]int `json:"issuerExpiryDays,omitempty"`
 }
 
 type PKI struct {
@@ -885,6 +888,11 @@ func (x *Certificates) validate() error {
 	}
 	if x.ExpiryDays < 1 || x.ExpiryDays > 3650 {
 		return errors.New("expiryDays must be between 1 and 3650")
+	}
+	for issuer, days := range x.IssuerExpiryDays {
+		if !Object(issuer) || days < 1 || days > 3650 {
+			return errors.New("issuerExpiryDays needs issuer names and days between 1 and 3650")
+		}
 	}
 	return nil
 }

@@ -173,7 +173,11 @@ func (r *Renewals) renewalResult(raw string, now time.Time) (string, string) {
 }
 
 // expiryResult maps a NotAfter time to the expiry dimension result.
-func (r *Renewals) expiryResult(raw string, now time.Time) (string, string, float64) {
+func (r *Renewals) expiryResult(raw, issuer string, now time.Time) (string, string, float64) {
+	days := r.config.ExpiryDays
+	if override, ok := r.config.IssuerExpiryDays[issuer]; ok {
+		days = override
+	}
 	notAfter, err := kube.ParseTime(raw)
 	if err != nil {
 		return result.Reason("invalid_timestamp"), "", 0
@@ -187,7 +191,7 @@ func (r *Renewals) expiryResult(raw string, now time.Time) (string, string, floa
 			), notAfter.Sub(now).
 				Hours() /
 				24
-	case notAfter.Sub(now) <= time.Duration(r.config.ExpiryDays)*day:
+	case notAfter.Sub(now) <= time.Duration(days)*day:
 		return result.Reason(
 			"expires_soon",
 			result.Labeled("left", result.Days(notAfter.Sub(now).Hours()/24)),
@@ -240,6 +244,7 @@ func (r *Renewals) certificate(
 	if status.NotAfter != nil && *status.NotAfter != "" {
 		results["expiry"], values["notAfter"], values["daysRemaining"] = r.expiryResult(
 			*status.NotAfter,
+			cert.Spec.IssuerRef.Name,
 			now,
 		)
 	}

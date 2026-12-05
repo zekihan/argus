@@ -359,7 +359,8 @@
       ],
       "notReadySeconds": 3600,
       "renewalOverdueSeconds": 86400,
-      "expiryDays": 14
+      "expiryDays": 14,
+      "issuerExpiryDays": {"letsencrypt-shortlived": 2}
     },
     "pki": {
       "enabled": true,

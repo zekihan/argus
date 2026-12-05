@@ -28,6 +28,10 @@ Configuration needed for parity: `checks.certificates.excludeIssuers:
 `platform/longhorn` values, and the pki `rootSHA256`, `rootSPKI`,
 `expectedCertificates` and `expectedBundles` from `platform/cert-manager` values.
 
+`checks.certificates.issuerExpiryDays` overrides `expiryDays` per issuer, for
+certificates that never hold 14 days, such as Let's Encrypt's six-day
+`shortlived` profile.
+
 ## backrestwatch
 
 backrestwatch's Go tests moved with the code. `Evaluate` and
