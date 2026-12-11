@@ -93,8 +93,10 @@ func TestPaginationAndTokenRotation(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"metadata": metadata, "items": []any{map[string]any{"metadata": map[string]string{"name": "page-object"}}}})
+		if err := json.NewEncoder(w).
+			Encode(map[string]any{"metadata": metadata, "items": []any{map[string]any{"metadata": map[string]string{"name": "page-object"}}}}); err != nil {
+			t.Error(err)
+		}
 	})
 	items, err := collect(t.Context(), client)
 	if err != nil || len(items) != 6 || calls.Load() != 6 {
@@ -333,8 +335,10 @@ func TestPageBudgetAndChangedSnapshot(t *testing.T) {
 	var page atomic.Int32
 	client := tlsClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		n := page.Add(1)
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"metadata": map[string]any{"continue": n, "resourceVersion": "1"}, "items": []any{}})
+		if err := json.NewEncoder(w).
+			Encode(map[string]any{"metadata": map[string]any{"continue": n, "resourceVersion": "1"}, "items": []any{}}); err != nil {
+			t.Error(err)
+		}
 	})
 	// Continuation fields must be strings, even on an otherwise empty response.
 	if _, err := collect(t.Context(), client); err == nil {
@@ -342,8 +346,10 @@ func TestPageBudgetAndChangedSnapshot(t *testing.T) {
 	}
 	client = tlsClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		n := page.Add(1)
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"metadata": map[string]string{"continue": time.Unix(int64(n), 0).String(), "resourceVersion": "1"}, "items": []any{}})
+		if err := json.NewEncoder(w).
+			Encode(map[string]any{"metadata": map[string]string{"continue": time.Unix(int64(n), 0).String(), "resourceVersion": "1"}, "items": []any{}}); err != nil {
+			t.Error(err)
+		}
 	})
 	page.Store(0)
 	if _, err := collect(t.Context(), client); err == nil || page.Load() != 100 {
@@ -355,8 +361,10 @@ func TestPageBudgetAndChangedSnapshot(t *testing.T) {
 		if page.Add(1) > 1 {
 			version = "2"
 		}
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"metadata": map[string]string{"continue": "next", "resourceVersion": version}, "items": []any{}})
+		if err := json.NewEncoder(w).
+			Encode(map[string]any{"metadata": map[string]string{"continue": "next", "resourceVersion": version}, "items": []any{}}); err != nil {
+			t.Error(err)
+		}
 	})
 	if _, err := collect(t.Context(), client); err == nil {
 		t.Fatal("changed snapshot accepted")

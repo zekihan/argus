@@ -1,7 +1,6 @@
 package pvc
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -88,7 +87,7 @@ func TestAPIReadsClaimsNodesAndKubeletSummary(t *testing.T) {
 				t.Fatal(s, err, *requested)
 			}
 			e := New(cfg(), nil).Evaluate(s, now).Aggregate("ok", now, now)
-			data, _ := json.Marshal(e)
+			data := marshalEvaluation(t, e)
 			if scenario == "unexpected node" &&
 				!strings.Contains(e.Results["inventory"], "unlisted") {
 				t.Fatal(e)

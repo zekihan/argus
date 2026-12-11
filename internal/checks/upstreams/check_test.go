@@ -130,11 +130,13 @@ func TestGitHubDimensionsAndPrivateEntries(t *testing.T) {
 				"2027-01-01T00:00:00Z",
 			),
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		if err := json.NewEncoder(w).Encode(map[string]any{
 			"data": data, "errors": []map[string]any{
 				{"type": "NOT_FOUND", "path": []string{"repo2"}, "message": fixtureToken},
 			},
-		})
+		}); err != nil {
+			t.Error(err)
+		}
 	})
 	c := collect(t, ch)
 	checkGitHubItems(t, c, len(entries))
@@ -249,7 +251,9 @@ func TestGitHubChunksAt25(t *testing.T) {
 			}
 			data[githubAlias(i)] = githubMetadata(entry, false, "2026-11-01T00:00:00Z", "")
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {
+			t.Error(err)
+		}
 	})
 	c := collect(t, ch)
 	close(batches)

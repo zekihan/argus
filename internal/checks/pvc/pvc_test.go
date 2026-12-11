@@ -29,6 +29,15 @@ func cfg() config.PVCs {
 	}
 }
 
+func marshalEvaluation(t *testing.T, e any) []byte {
+	t.Helper()
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func sample(t *testing.T) Sample {
 	t.Helper()
 	var claim Claim
@@ -104,7 +113,7 @@ func TestUnavailableAndInventoryFailClosed(t *testing.T) {
 			if code != 503 {
 				t.Fatal(e)
 			}
-			data, _ := json.Marshal(e)
+			data := marshalEvaluation(t, e)
 			if strings.Contains(string(data), "credential-shaped-secret") {
 				t.Fatal("leaked input", string(data))
 			}

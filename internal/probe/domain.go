@@ -61,7 +61,7 @@ func NewDomain(config DomainConfig, resolver Resolver, dialer Dialer) (Probe, er
 	if err != nil || base.RawQuery != "" || base.ForceQuery {
 		return nil, errors.New("invalid RDAP registry base")
 	}
-	target := base.JoinPath("domain", name)
+	target := base.JoinPath("domain", name) //nolint:gosec // name is a validated LDH host name
 	probe, err := newHTTPProbe(HTTPConfig{
 		UserAgent: config.UserAgent,
 		URL:       target.String(),
