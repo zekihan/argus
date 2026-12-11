@@ -119,7 +119,8 @@ func tlsConfig(c config.PBS) (*tls.Config, error) {
 	// is the host name, so a client that dials the LAN address cannot rely on
 	// hostname verification alone.
 	if cfg.RootCAs == nil {
-		cfg.InsecureSkipVerify = true
+		// Chain and host name verification is replaced by the pinned leaf check below.
+		cfg.InsecureSkipVerify = true //nolint:gosec // VerifyPeerCertificate enforces the SHA-256 fingerprint pin
 	}
 	cfg.VerifyPeerCertificate = pinnedVerifier(fingerprint)
 	return cfg, nil
