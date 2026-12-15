@@ -3,11 +3,19 @@ package probe
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
@@ -238,4 +246,81 @@ func serveOptionalCert(ctx context.Context, conn net.Conn, cfg *tls.Config) {
 			http.StatusOK,
 		),
 	)
+}
+
+func p384Certificate(t *testing.T) (tls.Certificate, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "p384.test"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IsCA:         true,
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestTLSProbePostQuantum(t *testing.T) {
+	hybrid, hybridCA := tlsFixture(t, http.NotFoundHandler(), nil, false)
+	classical, classicalCA := tlsFixture(t, http.NotFoundHandler(),
+		&tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}, false)
+	strongCert, strongPEM := p384Certificate(t)
+	strong, _ := tlsFixture(t, http.NotFoundHandler(),
+		&tls.Config{Certificates: []tls.Certificate{strongCert}}, false)
+	strongCA := writeProbeFile(t, "p384.pem", strongPEM)
+	for _, tc := range []struct {
+		name      string
+		server    *httptest.Server
+		options   TLSOptions
+		tls, cert string
+	}{
+		{"hybrid", hybrid, TLSOptions{CAFile: hybridCA, KeyExchange: KeyExchangeHybrid}, result.OK, result.NA},
+		{"classical", classical, TLSOptions{CAFile: classicalCA, KeyExchange: KeyExchangeHybrid}, "classical_key_exchange", result.NA},
+		{"classical unchecked", classical, TLSOptions{CAFile: classicalCA}, result.OK, result.NA},
+		{"weak key", hybrid, TLSOptions{CAFile: hybridCA, CertificateKey: CertificateKeyInterim}, result.OK, "weak_key"},
+		{"interim key", strong, TLSOptions{CAFile: strongCA, CertificateKey: CertificateKeyInterim}, result.OK, result.OK},
+		{"expiry wins", hybrid, TLSOptions{CAFile: hybridCA, CertMinDays: 100000, CertificateKey: CertificateKeyInterim}, result.OK, "expires_soon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewTLS(TLSConfig{
+				Address: tc.server.Listener.Addr().String(), TLSOptions: tc.options,
+			}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := executeProbe(t, p)
+			if tc.cert == "expires_soon" {
+				got[dimCertificate] = result.ReasonCode(got[dimCertificate])
+			}
+			expectDimensions(t, got, map[string]string{dimTLS: tc.tls, dimCertificate: tc.cert})
+		})
+	}
+}
+
+func TestHTTPKeyExchangeHoldsOnlyTheOrigin(t *testing.T) {
+	classical, classicalCA := tlsFixture(t, http.NotFoundHandler(),
+		&tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}, false)
+	got := httpSample(t, HTTPConfig{
+		URL:         "https://" + classical.Listener.Addr().String() + "/",
+		Status:      []int{http.StatusNotFound},
+		CAFile:      classicalCA,
+		KeyExchange: KeyExchangeHybrid,
+	})
+	expectDimensions(t, got, map[string]string{
+		dimTLS: "classical_key_exchange", dimStatus: result.OK,
+	})
 }

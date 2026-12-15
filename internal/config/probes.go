@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +113,8 @@ type ProbeExpect struct {
 	MaxLatencyMs   int                   `json:"maxLatencyMs,omitempty"`
 	CertMinDays    int                   `json:"certMinDays,omitempty"`
 	TLS            string                `json:"tls,omitempty"`
+	KeyExchange    string                `json:"keyExchange,omitempty"`
+	CertificateKey string                `json:"certificateKey,omitempty"`
 	ExpectPrefix   string                `json:"expectPrefix,omitempty"`
 	ExpectContains string                `json:"expectContains,omitempty"`
 	Answers        *ProbeAnswers         `json:"answers,omitempty"`
@@ -486,10 +489,13 @@ type kindFields struct {
 var probeKinds = map[string]kindFields{
 	schemeHTTP: {
 		"url method body headers redirects identity auth nonjson cafile servername control",
-		"status body maxlatencyms certmindays tls",
+		"status body maxlatencyms certmindays tls keyexchange certificatekey",
 	},
-	"tcp":       {"address send", "expectprefix expectcontains maxlatencyms"},
-	"tls":       {"address cafile servername", "certmindays maxlatencyms"},
+	"tcp": {"address send", "expectprefix expectcontains maxlatencyms"},
+	"tls": {
+		"address cafile servername",
+		"certmindays maxlatencyms keyexchange certificatekey",
+	},
 	probeDNS:    {"server protocol queryname type", "answers maxlatencyms"},
 	"ssh":       {"address knownhostsfile", "maxlatencyms"},
 	probeDomain: {"domain baseurl cafile", "mindays nameservers"},
@@ -542,7 +548,22 @@ func (i *ProbeItem) validateCommon() error {
 		(i.ServerName != "" && !validHostOrIP(i.ServerName)) {
 		return errors.New("invalid probe file path or serverName")
 	}
-	return i.validateRefusal()
+	return cmp.Or(i.validatePostQuantum(), i.validateRefusal())
+}
+
+// validatePostQuantum checks the handshake expectations. A refusal probe
+// never completes a handshake, so it cannot hold them.
+func (i *ProbeItem) validatePostQuantum() error {
+	if i.Expect.KeyExchange != "" && i.Expect.KeyExchange != probe.KeyExchangeHybrid ||
+		i.Expect.CertificateKey != "" && i.Expect.CertificateKey != probe.CertificateKeyInterim {
+		return errors.New("invalid keyExchange or certificateKey expectation")
+	}
+	if i.Expect.TLS != "" && (i.Expect.KeyExchange != "" || i.Expect.CertificateKey != "") {
+		return errors.New(
+			"a client certificate refusal cannot expect keyExchange or certificateKey",
+		)
+	}
+	return nil
 }
 
 func allowedProbeFields(fields map[string]json.RawMessage, allowed string) error {
@@ -684,9 +705,11 @@ func (r probeResources) build(i ProbeItem) (probe.Probe, error) {
 	}
 	resolver := r.resolvers[i.Resolver]
 	tls := probe.TLSOptions{
-		CAFile:      i.CAFile,
-		ServerName:  i.ServerName,
-		CertMinDays: i.Expect.CertMinDays,
+		CAFile:         i.CAFile,
+		ServerName:     i.ServerName,
+		CertMinDays:    i.Expect.CertMinDays,
+		KeyExchange:    i.Expect.KeyExchange,
+		CertificateKey: i.Expect.CertificateKey,
 	}
 	switch i.Kind {
 	case schemeHTTP:

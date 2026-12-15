@@ -2667,6 +2667,16 @@
                 "client_cert_required"
               ]
             },
+            "keyExchange": {
+              "enum": [
+                "hybrid"
+              ]
+            },
+            "certificateKey": {
+              "enum": [
+                "interim"
+              ]
+            },
             "expectPrefix": {
               "type": "string"
             },

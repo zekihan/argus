@@ -2,6 +2,9 @@ package probe
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -22,7 +25,18 @@ type TLSOptions struct {
 	CAFile      string
 	ServerName  string
 	CertMinDays int
+	// KeyExchange "hybrid" requires a post-quantum hybrid key exchange.
+	KeyExchange string
+	// CertificateKey "interim" requires a leaf key of P-384, P-521, RSA of at
+	// least 4096 bits or ML-DSA.
+	CertificateKey string
 }
+
+// Post-quantum expectations a TLS handshake can be held to.
+const (
+	KeyExchangeHybrid     = "hybrid"
+	CertificateKeyInterim = "interim"
+)
 
 type TLSConfig struct {
 	TLSOptions
@@ -63,7 +77,7 @@ func NewTLS(config TLSConfig, resolver Resolver, dialer Dialer) (Probe, error) {
 			values[dimTLS] = "ca_unavailable"
 			return values
 		}
-		if _, err := handshake(ctx, conn, trust, attempt, opts.CertMinDays, values); err == nil {
+		if _, err := handshake(ctx, conn, trust, attempt, opts, values); err == nil {
 			latency(attempt, config.MaxLatencyMs, values)
 		}
 		return values
@@ -106,7 +120,7 @@ func probeRoots(path string, private bool) (*x509.CertPool, error) {
 }
 
 func handshake(
-	ctx context.Context, conn net.Conn, config *tls.Config, attempt Attempt, days int,
+	ctx context.Context, conn net.Conn, config *tls.Config, attempt Attempt, opts TLSOptions,
 	values map[string]string,
 ) (*tls.Conn, error) {
 	client := tls.Client(conn, config)
@@ -124,9 +138,47 @@ func handshake(
 		}
 		return nil, err
 	}
-	values[dimTLS] = result.OK
-	certificate(client.ConnectionState().PeerCertificates[0].NotAfter, attempt, days, values)
+	state := client.ConnectionState()
+	// Preserve a failure from a preceding hop, like the certificate dimension.
+	if result.Healthy(values[dimTLS]) {
+		values[dimTLS] = result.OK
+		if opts.KeyExchange == KeyExchangeHybrid && !hybridGroup(state.CurveID) {
+			values[dimTLS] = "classical_key_exchange"
+		}
+	}
+	leaf := state.PeerCertificates[0]
+	certificate(leaf.NotAfter, attempt, opts.CertMinDays, values)
+	if opts.CertificateKey == CertificateKeyInterim && result.Healthy(values[dimCertificate]) {
+		values[dimCertificate] = result.OK
+		if !interimKey(leaf) {
+			values[dimCertificate] = "weak_key"
+		}
+	}
 	return client, nil
+}
+
+// hybridGroup reports whether a TLS 1.3 key exchange combines ML-KEM with a
+// classical group.
+func hybridGroup(id tls.CurveID) bool {
+	switch id { //nolint:exhaustive // every classical group is not hybrid.
+	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
+		return true
+	default:
+		return false
+	}
+}
+
+// interimKey reports whether a certificate key meets the interim profile:
+// P-384, P-521, RSA of at least 4096 bits, or ML-DSA.
+func interimKey(cert *x509.Certificate) bool {
+	switch key := cert.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		return key.Curve == elliptic.P384() || key.Curve == elliptic.P521()
+	case *rsa.PublicKey:
+		return key.N.BitLen() >= 4096
+	default:
+		return cert.PublicKeyAlgorithm == x509.MLDSA
+	}
 }
 
 func certificate(expiry time.Time, attempt Attempt, days int, values map[string]string) {

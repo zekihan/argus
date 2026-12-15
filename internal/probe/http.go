@@ -210,11 +210,15 @@ func headerValue(value string) bool {
 	return true
 }
 
+// requiresTLS reports whether an option only an HTTPS URL can honor is set.
+func (config HTTPConfig) requiresTLS() bool {
+	return config.OAuth2 != nil || config.ServiceAccount != nil || config.Identity != nil ||
+		config.ClientCertRequired || config.CAFile != "" || config.ServerName != "" ||
+		config.CertMinDays > 0 || config.KeyExchange != "" || config.CertificateKey != ""
+}
+
 func newHTTPProbe(config HTTPConfig, resolver Resolver, dialer Dialer) (*httpProbe, error) {
-	bearer := config.OAuth2 != nil || config.ServiceAccount != nil
-	requiresTLS := bearer || config.Identity != nil || config.ClientCertRequired ||
-		config.CAFile != "" || config.ServerName != "" || config.CertMinDays > 0
-	u, err := httpURL(config.URL, requiresTLS)
+	u, err := httpURL(config.URL, config.requiresTLS())
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +410,10 @@ func (p *httpProbe) roundTrip(
 			values[dimConnect] = codeConnect
 			return nil, nil
 		}
+		// The post-quantum expectations hold the probed origin, not a hop
+		// it redirects to.
 		opts.CAFile, opts.ServerName = "", ""
+		opts.KeyExchange, opts.CertificateKey = "", ""
 	}
 	if opts.ServerName == "" {
 		opts.ServerName = req.URL.Hostname()
@@ -435,7 +442,7 @@ func (p *httpProbe) roundTrip(
 			return nil, nil
 		}
 		trust.NextProtos = []string{"h2", "http/1.1"}
-		wire, err = handshake(ctx, conn, trust, attempt, opts.CertMinDays, values)
+		wire, err = handshake(ctx, conn, trust, attempt, opts, values)
 		if err != nil {
 			closeConn()
 			return nil, nil

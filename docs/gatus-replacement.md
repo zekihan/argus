@@ -211,15 +211,23 @@ maintained by hand.
 
 | Kind | Dimensions | Expectations |
 |---|---|---|
-| `http` | `resolve`, `connect`, `tls`, `certificate`, `auth`, `status`, `body`, `latency` | `status` (list), `body` assertions, `maxLatencyMs`, `certMinDays`, `tls: client_cert_required`, `redirects` |
+| `http` | `resolve`, `connect`, `tls`, `certificate`, `auth`, `status`, `body`, `latency` | `status` (list), `body` assertions, `maxLatencyMs`, `certMinDays`, `keyExchange`, `certificateKey`, `tls: client_cert_required`, `redirects` |
 | `tcp` | `resolve`, `connect`, `reply`, `latency` | optional `send` and either `expectPrefix` or `expectContains` (up to 4 KiB read) |
-| `tls` | `resolve`, `connect`, `tls`, `certificate`, `latency` | `certMinDays` |
+| `tls` | `resolve`, `connect`, `tls`, `certificate`, `latency` | `certMinDays`, `keyExchange`, `certificateKey` |
 | `dns` | `connect`, `rcode`, `answer`, `latency` | `server`, `protocol` (`udp`, falling back to TCP on truncation, or `tcp`), `name`, `type` (`A`, `AAAA`), `answers` (`exact` or `allowed`) |
 | `ssh` | `resolve`, `connect`, `host_key`, `latency` | the host key matches the reviewed `known_hosts` entry (bare `host` on 22, `[host]:port` otherwise) |
 | `domain` | `connect`, `expiry`, `registry_status`, `nameservers` | `minDays`, expected nameserver set |
 
 A dimension that doesn't apply (no TLS on plain HTTP, `resolve` with `connectTo`, no latency
 expectation) is `n/a`.
+
+Two optional expectations hold an HTTPS or TLS handshake to the post-quantum migration
+profile. `keyExchange: hybrid` requires a hybrid ML-KEM group (`X25519MLKEM768`,
+`SecP256r1MLKEM768` or `SecP384r1MLKEM1024`) and otherwise reports `tls` as
+`classical_key_exchange`. `certificateKey: interim` requires a leaf key of P-384, P-521, RSA of
+at least 4096 bits or ML-DSA and otherwise reports `certificate` as `weak_key`; an expiry
+failure takes precedence. Both apply to the probed origin only, not to a hop it redirects to,
+and neither combines with `tls: client_cert_required`, which never completes a handshake.
 
 HTTP, TCP, TLS and SSH probes report numeric phase durations under `values.timings` on the item
 route and under `timings` on each history sample. The keys are `resolveMs`, `connectMs`, `tlsMs`

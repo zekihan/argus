@@ -147,6 +147,11 @@ func TestInvalidProbeGroups(t *testing.T) {
 		{"LAN internet edge", `{"name":"a","kind":"tcp","address":"192.168.1.2:80","dependsOn":["internet"]}`, "does not use"},
 		{"missing control", `{"name":"a","kind":"http","url":"https://test/","expect":{"tls":"client_cert_required"}}`, "control is required"},
 		{"unexpected control", `{"name":"a","kind":"http","url":"https://test/","control":"b"}`, "control is required"},
+		{"unknown key exchange", `{"name":"a","kind":"tls","address":"test:443","expect":{"keyExchange":"classical"}}`, "keyExchange"},
+		{"unknown certificate key", `{"name":"a","kind":"http","url":"https://test/","expect":{"certificateKey":"strong"}}`, "certificateKey"},
+		{"key exchange on tcp", `{"name":"a","kind":"tcp","address":"test:80","expect":{"keyExchange":"hybrid"}}`, "unsupported"},
+		{"key exchange on plain HTTP", `{"name":"a","kind":"http","url":"http://test/","expect":{"keyExchange":"hybrid"}}`, "invalid HTTP probe URL"},
+		{"refusal with key exchange", `{"name":"a","kind":"http","url":"https://test/","control":"b","expect":{"tls":"client_cert_required","keyExchange":"hybrid"}}`, "cannot expect"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			_, err := probeConfigFiles(t, configWithGroups, map[string]string{
