@@ -174,6 +174,8 @@ func TestSectionValidation(t *testing.T) {
 		"host expects":        `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1","expects":["ssh"]}]}`,
 		"host port":           `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1:0"}]}`,
 		"host key path":       `"hosts":{"privateKeyFile":"k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1"}]}`,
+		"cert key policy":     `"certificates":{"keyPolicy":"strict"}`,
+		"cert key exceptions": `"certificates":{"keyExceptions":[{"namespace":"a","name":"b"}]}`,
 		"hosts key exchange":  `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","keyExchange":"pq","hosts":[{"name":"a","address":"192.0.2.1"}]}`,
 		"host key exchange":   `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1","keyExchange":"pq"}]}`,
 		"nodes inventory":     `"nodes":{"expected":[]}`,

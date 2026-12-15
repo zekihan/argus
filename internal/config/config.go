@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/zekihan/argus/internal/keypolicy"
 )
 
 const maxSeconds = 366 * 24 * 3600
@@ -135,6 +137,11 @@ type Certificates struct {
 	// IssuerExpiryDays overrides ExpiryDays for certificates of the named
 	// issuer, such as short-lived certificates that never hold 14 days.
 	IssuerExpiryDays map[string]int `json:"issuerExpiryDays,omitempty"`
+	// KeyPolicy "interim" adds the key dimension: the latest issued leaf's
+	// key must be P-384, P-521, RSA of at least 4096 bits or ML-DSA.
+	KeyPolicy string `json:"keyPolicy,omitempty"`
+	// KeyExceptions are certificates whose key the policy does not judge.
+	KeyExceptions []NamespacedName `json:"keyExceptions,omitempty"`
 }
 
 type PKI struct {
@@ -928,7 +935,17 @@ func (x *Certificates) validate() error {
 			return errors.New("issuerExpiryDays needs issuer names and days between 1 and 3650")
 		}
 	}
-	return nil
+	return x.validateKeyPolicy()
+}
+
+func (x *Certificates) validateKeyPolicy() error {
+	if x.KeyPolicy != "" && x.KeyPolicy != keypolicy.Interim {
+		return errors.New("keyPolicy must be interim")
+	}
+	if len(x.KeyExceptions) > 0 && x.KeyPolicy == "" {
+		return errors.New("keyExceptions requires keyPolicy")
+	}
+	return uniqueNamespaced("keyExceptions", x.KeyExceptions, false)
 }
 
 func (p *PKI) validate() error {

@@ -2,11 +2,14 @@ package certificates
 
 import (
 	"context"
+	"crypto/x509"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/keypolicy"
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/result"
 )
@@ -16,6 +19,9 @@ const Route = "certificates"
 // ready, renewal and expiry are certificate_monitor.py's /renewals rules;
 // issuer and request are new detail.
 var dimensions = []string{dimensionReady, "renewal", "expiry", "issuer", "request"}
+
+// dimensionKey is added when a key policy is configured.
+const dimensionKey = "key"
 
 type Sample struct {
 	Certificates   []Certificate
@@ -86,7 +92,7 @@ func NewRenewals(c config.Certificates, api Collector, keys KeyRecorder) *Renewa
 func (r *Renewals) Name() string { return "certificates" }
 
 func (r *Renewals) Describe() []result.Collection {
-	collection := result.Collection{Route: Route, Check: "certificate", Dimensions: dimensions}
+	collection := result.Collection{Route: Route, Check: "certificate", Dimensions: r.dimensions()}
 	for _, expected := range r.config.Expected {
 		collection.Items = append(collection.Items, result.Item{Target: expected.Key()})
 	}
@@ -119,7 +125,7 @@ func (r *Renewals) Evaluate(s Sample, now time.Time) result.Collection {
 	for _, issuer := range s.ClusterIssuers {
 		issuers["ClusterIssuer//"+issuer.Metadata.Name] = issuer
 	}
-	collection := result.Collection{Route: Route, Check: "certificate", Dimensions: dimensions}
+	collection := result.Collection{Route: Route, Check: "certificate", Dimensions: r.dimensions()}
 	present := map[string]bool{}
 	expectedKeys := map[string]bool{}
 	for _, expected := range r.config.Expected {
@@ -139,7 +145,7 @@ func (r *Renewals) Evaluate(s Sample, now time.Time) result.Collection {
 		if !present[expected.Key()] {
 			missing = append(missing, expected.Key())
 			results := map[string]string{dimensionReady: result.Reason("missing")}
-			for _, dim := range dimensions[1:] {
+			for _, dim := range r.dimensions()[1:] {
 				results[dim] = result.NA
 			}
 			collection.Items = append(
@@ -154,6 +160,14 @@ func (r *Renewals) Evaluate(s Sample, now time.Time) result.Collection {
 	)
 	collection.Results = map[string]string{"inventory": result.Inventory(missing, nil)}
 	return collection
+}
+
+// dimensions is the collection's dimension list for this configuration.
+func (r *Renewals) dimensions() []string {
+	if r.config.KeyPolicy == "" {
+		return dimensions
+	}
+	return append(slices.Clone(dimensions), dimensionKey)
 }
 
 // renewalResult maps a renewal time to the renewal dimension result.
@@ -249,8 +263,39 @@ func (r *Renewals) certificate(
 		)
 	}
 	results["issuer"] = issuerResult(cert, issuers)
-	results["request"] = requestResult(cert, requests)
-	return result.Item{Target: cert.key(), Results: result.Set(dimensions, results), Values: values}
+	latest, revision := latestRequest(cert, requests)
+	results["request"] = requestResult(latest, revision)
+	if r.config.KeyPolicy != "" {
+		results[dimensionKey] = r.keyResult(cert, latest)
+	}
+	return result.Item{
+		Target: cert.key(), Results: result.Set(r.dimensions(), results), Values: values,
+	}
+}
+
+// keyResult judges the key of the latest request's issued certificate. A
+// certificate not issued yet, or listed as an exception, is n/a.
+func (r *Renewals) keyResult(cert Certificate, latest *CertificateRequest) string {
+	for _, exception := range r.config.KeyExceptions {
+		if exception.Key() == cert.key() {
+			return result.NA
+		}
+	}
+	if latest == nil {
+		return result.NA
+	}
+	der := decodePEM(latest.Status.Certificate, "CERTIFICATE")
+	if der == nil {
+		return result.NA
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return result.Reason("unparsable")
+	}
+	if !keypolicy.Meets(leaf) {
+		return result.Reason("weak_key")
+	}
+	return result.OK
 }
 
 func issuerResult(cert Certificate, issuers map[string]Issuer) string {
@@ -275,9 +320,9 @@ func issuerResult(cert Certificate, issuers map[string]Issuer) string {
 	return result.OK
 }
 
-// requestResult inspects the latest CertificateRequest (highest revision)
-// controlled by the certificate.
-func requestResult(cert Certificate, requests []CertificateRequest) string {
+// latestRequest returns the CertificateRequest with the highest revision
+// controlled by the certificate, and that revision.
+func latestRequest(cert Certificate, requests []CertificateRequest) (*CertificateRequest, int64) {
 	var latest *CertificateRequest
 	latestRevision := int64(-1)
 	for i := range requests {
@@ -298,6 +343,11 @@ func requestResult(cert Certificate, requests []CertificateRequest) string {
 			latest, latestRevision = request, revision
 		}
 	}
+	return latest, latestRevision
+}
+
+// requestResult inspects the latest CertificateRequest.
+func requestResult(latest *CertificateRequest, latestRevision int64) string {
 	if latest == nil {
 		return result.NA
 	}

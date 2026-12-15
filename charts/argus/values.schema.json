@@ -1188,6 +1188,35 @@
                   "maximum": 3650
                 }
               }
+            },
+            "keyPolicy": {
+              "enum": [
+                "interim"
+              ]
+            },
+            "keyExceptions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "namespace": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  }
+                },
+                "required": [
+                  "namespace",
+                  "name"
+                ]
+              }
             }
           },
           "required": [

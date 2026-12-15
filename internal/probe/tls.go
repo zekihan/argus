@@ -2,9 +2,6 @@ package probe
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -13,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/zekihan/argus/internal/keypolicy"
 	"github.com/zekihan/argus/internal/result"
 )
 
@@ -35,7 +33,7 @@ type TLSOptions struct {
 // Post-quantum expectations a TLS handshake can be held to.
 const (
 	KeyExchangeHybrid     = "hybrid"
-	CertificateKeyInterim = "interim"
+	CertificateKeyInterim = keypolicy.Interim
 )
 
 type TLSConfig struct {
@@ -150,7 +148,7 @@ func handshake(
 	certificate(leaf.NotAfter, attempt, opts.CertMinDays, values)
 	if opts.CertificateKey == CertificateKeyInterim && result.Healthy(values[dimCertificate]) {
 		values[dimCertificate] = result.OK
-		if !interimKey(leaf) {
+		if !keypolicy.Meets(leaf) {
 			values[dimCertificate] = "weak_key"
 		}
 	}
@@ -165,19 +163,6 @@ func hybridGroup(id tls.CurveID) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-// interimKey reports whether a certificate key meets the interim profile:
-// P-384, P-521, RSA of at least 4096 bits, or ML-DSA.
-func interimKey(cert *x509.Certificate) bool {
-	switch key := cert.PublicKey.(type) {
-	case *ecdsa.PublicKey:
-		return key.Curve == elliptic.P384() || key.Curve == elliptic.P521()
-	case *rsa.PublicKey:
-		return key.N.BitLen() >= 4096
-	default:
-		return cert.PublicKeyAlgorithm == x509.MLDSA
 	}
 }
 

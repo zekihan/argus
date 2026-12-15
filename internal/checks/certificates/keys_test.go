@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/keypolicy"
 	"github.com/zekihan/argus/internal/kube"
 )
 
@@ -157,5 +159,70 @@ func TestNoRecorderRecordsNothing(t *testing.T) {
 	if _, err := NewRenewals(renewalsConfig(), api, nil).
 		Collect(t.Context(), func() time.Time { return monitorNow }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// leafCertificate is a base64 PEM certificate with a key on curve.
+func leafCertificate(t *testing.T, curve elliptic.Curve) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "www.example.com"},
+		NotBefore: monitorNow, NotAfter: monitorNow.Add(90 * 24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+	)
+}
+
+func TestKeyPolicy(t *testing.T) {
+	cert := decode[Certificate](t, siteJSON)
+	issued := func(certificate string) CertificateRequest {
+		r := decode[CertificateRequest](t, `{"metadata":{"namespace":"web",
+			"annotations":{"cert-manager.io/certificate-revision":"1"},
+			"ownerReferences":[{"kind":"Certificate","uid":"site-uid","controller":true}]}}`)
+		r.Status.Certificate = certificate
+		return r
+	}
+	strong, weak := leafCertificate(t, elliptic.P384()), leafCertificate(t, elliptic.P256())
+	cfg := renewalsConfig()
+	cfg.KeyPolicy = keypolicy.Interim
+	for _, tc := range []struct {
+		name       string
+		requests   []CertificateRequest
+		exceptions []config.NamespacedName
+		want       string
+	}{
+		{"P-384", []CertificateRequest{issued(strong)}, nil, "ok"},
+		{"P-256", []CertificateRequest{issued(weak)}, nil, "weak_key"},
+		{"not issued", nil, nil, "n/a"},
+		{"pending request", []CertificateRequest{issued("")}, nil, "n/a"},
+		{"exception", []CertificateRequest{issued(weak)}, []config.NamespacedName{{Namespace: "web", Name: "site"}}, "n/a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cfg
+			c.KeyExceptions = tc.exceptions
+			collection := NewRenewals(c, nil, nil).
+				Evaluate(Sample{Certificates: []Certificate{cert}, Requests: tc.requests}, monitorNow)
+			if !slices.Contains(collection.Dimensions, "key") {
+				t.Fatal("key dimension missing", collection.Dimensions)
+			}
+			if got := collection.Items[0].Results["key"]; got != tc.want {
+				t.Fatalf("key = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	off := NewRenewals(renewalsConfig(), nil, nil).
+		Evaluate(Sample{Certificates: []Certificate{cert}, Requests: []CertificateRequest{issued(weak)}}, monitorNow)
+	_, present := off.Items[0].Results["key"]
+	if present || slices.Contains(off.Dimensions, "key") {
+		t.Fatal("key judged without a policy", off.Dimensions)
 	}
 }
