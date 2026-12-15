@@ -27,7 +27,8 @@ var dimensions = append([]string{"ssh", "script"}, config.HostDimensions...)
 type Outcome struct {
 	// SSH is "ok" or a fixed code: unreachable, timeout, host_key_unknown,
 	// host_key_mismatch, auth_failed, handshake_failed, session_failed,
-	// key_unavailable, known_hosts_unavailable.
+	// key_unavailable, known_hosts_unavailable, classical_key_exchange,
+	// classical_accepted, refusal_check_failed.
 	SSH string
 	// Exit is the probe's exit status; -1 when it did not exit normally.
 	Exit int

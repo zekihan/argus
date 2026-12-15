@@ -54,6 +54,8 @@ type behavior struct {
 	stallAt  string
 	onStall  func()
 	rejectAt string
+	// kex limits the server's key exchanges; empty keeps x/crypto's defaults.
+	kex []string
 }
 
 type server struct {
@@ -158,6 +160,7 @@ func startServer(t *testing.T, host ssh.Signer, authorized ssh.PublicKey, b beha
 		},
 	}
 	cfg.AddHostKey(host)
+	cfg.KeyExchanges = b.kex
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -512,4 +515,52 @@ func TestCollectionThroughRunnerLeaksNothing(t *testing.T) {
 		t.Fatal(e.Items)
 	}
 	h.NoLeak(t, "hunter2", "secret-stderr")
+}
+
+func TestKeyExchangeRequirements(t *testing.T) {
+	hybrid := []string{ssh.KeyExchangeMLKEM768X25519}
+	classical := []string{ssh.KeyExchangeCurve25519}
+	for _, tc := range []struct {
+		name, mode string
+		kex        []string
+		want       string
+	}{
+		{"none against classical", "", classical, "ok"},
+		{"hybrid against a default server", config.KeyExchangeHybrid, nil, "ok"},
+		{"hybrid against classical", config.KeyExchangeHybrid, classical, "classical_key_exchange"},
+		{"hybrid_only against a default server", config.KeyExchangeHybridOnly, nil, "classical_accepted"},
+		{"hybrid_only against hybrid", config.KeyExchangeHybridOnly, hybrid, "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			s := startServer(t, f.host, f.client.PublicKey(),
+				behavior{stdout: probeJSON(t, allOK()), kex: tc.kex})
+			f.pin(t, s.address, f.host.PublicKey())
+			prober := f.prober()
+			prober.KeyExchange = func(config.Host) string { return tc.mode }
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			host := config.Host{Name: "host", Address: s.address}
+			if got := Evaluate(host, prober.Probe(ctx, host)).Results["ssh"]; got != tc.want {
+				t.Fatalf("ssh = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRefusalProbeStopsBeforeAuthentication(t *testing.T) {
+	f := newFixture(t)
+	s := startServer(t, f.host, f.client.PublicKey(), behavior{stdout: probeJSON(t, allOK())})
+	f.pin(t, s.address, f.host.PublicKey())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got := f.prober().refusesClassical(ctx, s.address, nil, time.Now().Add(time.Second))
+	if got != "classical_accepted" {
+		t.Fatalf("got %q", got)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.requests) != 0 {
+		t.Fatal("the refusal probe opened a session", s.requests)
+	}
 }

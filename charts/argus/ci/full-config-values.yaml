@@ -219,6 +219,7 @@
       "user": "argus",
       "timeoutSeconds": 20,
       "concurrency": 4,
+      "keyExchange": "hybrid_only",
       "intervalSeconds": 600,
       "collectionTimeoutSeconds": 120,
       "maxSampleAgeSeconds": 1500,
@@ -229,7 +230,8 @@
           "expects": [
             "zfs",
             "ups"
-          ]
+          ],
+          "keyExchange": "classical"
         }
       ]
     },

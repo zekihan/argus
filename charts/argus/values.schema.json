@@ -618,6 +618,13 @@
               "minimum": 1,
               "maximum": 64
             },
+            "keyExchange": {
+              "enum": [
+                "classical",
+                "hybrid",
+                "hybrid_only"
+              ]
+            },
             "hosts": {
               "type": "array",
               "items": {
@@ -651,6 +658,13 @@
                         "ups"
                       ]
                     }
+                  },
+                  "keyExchange": {
+                    "enum": [
+                      "classical",
+                      "hybrid",
+                      "hybrid_only"
+                    ]
                   }
                 },
                 "required": [

@@ -174,6 +174,8 @@ func TestSectionValidation(t *testing.T) {
 		"host expects":        `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1","expects":["ssh"]}]}`,
 		"host port":           `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1:0"}]}`,
 		"host key path":       `"hosts":{"privateKeyFile":"k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1"}]}`,
+		"hosts key exchange":  `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","keyExchange":"pq","hosts":[{"name":"a","address":"192.0.2.1"}]}`,
+		"host key exchange":   `"hosts":{"privateKeyFile":"/k","knownHostsFile":"/h","hosts":[{"name":"a","address":"192.0.2.1","keyExchange":"pq"}]}`,
 		"nodes inventory":     `"nodes":{"expected":[]}`,
 		"nodes percent":       `"nodes":{"expected":["a"],"cpuPercent":101}`,
 		"postgres inventory":  `"postgres":{"clusters":[]}`,
@@ -394,5 +396,24 @@ func TestMetricsAddressDefaultsDisablesAndValidates(t *testing.T) {
 				t.Fatal("invalid metricsAddress accepted", address)
 			}
 		})
+	}
+}
+
+func TestEffectiveKeyExchange(t *testing.T) {
+	hosts := Hosts{KeyExchange: KeyExchangeHybridOnly}
+	for _, tc := range []struct {
+		host Host
+		want string
+	}{
+		{Host{Name: "default"}, KeyExchangeHybridOnly},
+		{Host{Name: "hybrid", KeyExchange: KeyExchangeHybrid}, KeyExchangeHybrid},
+		{Host{Name: "classical", KeyExchange: KeyExchangeClassical}, ""},
+	} {
+		if got := hosts.EffectiveKeyExchange(tc.host); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.host.Name, got, tc.want)
+		}
+	}
+	if got := (&Hosts{}).EffectiveKeyExchange(Host{}); got != "" {
+		t.Errorf("no requirement: got %q", got)
 	}
 }

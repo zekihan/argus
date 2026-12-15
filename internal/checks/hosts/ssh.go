@@ -27,7 +27,25 @@ type SSH struct {
 	User           string
 	PrivateKeyFile string
 	KnownHostsFile string
+	// KeyExchange resolves a host's key exchange requirement; nil means none.
+	KeyExchange func(config.Host) string
 }
+
+// classicalKeyExchanges is what a client without post-quantum support
+// offers; a hybrid_only host must refuse all of them.
+var classicalKeyExchanges = []string{
+	ssh.KeyExchangeCurve25519,
+	ssh.KeyExchangeECDHP256,
+	ssh.KeyExchangeECDHP384,
+	ssh.KeyExchangeECDHP521,
+	ssh.KeyExchangeDH16SHA512,
+	ssh.KeyExchangeDH14SHA256,
+	ssh.KeyExchangeDHGEXSHA256,
+}
+
+// errKeyExchangeDone stops the refusal probe right after key exchange, before
+// any authentication.
+var errKeyExchangeDone = errors.New("key exchange completed")
 
 func readSmall(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
@@ -114,10 +132,13 @@ func hostDialer(ctx context.Context, address string, deadline time.Time) (net.Co
 }
 
 // handshakeOutcome maps a handshake failure to its probe outcome.
-func handshakeOutcome(ctx context.Context, err error, keyFailure string) Outcome {
+func handshakeOutcome(ctx context.Context, err error, keyFailure, mode string) Outcome {
+	_, negotiation := errors.AsType[*ssh.AlgorithmNegotiationError](err)
 	switch {
 	case keyFailure != "":
 		return Outcome{SSH: keyFailure, Exit: -1}
+	case negotiation && mode != "":
+		return outcomeReason("classical_key_exchange")
 	case ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded):
 		return outcomeReason("timeout")
 	case strings.Contains(err.Error(), "unable to authenticate"):
@@ -143,24 +164,7 @@ func (s SSH) Probe(ctx context.Context, host config.Host) Outcome {
 	if err != nil {
 		return outcomeReason("unreachable")
 	}
-	var keyFailure string
-	callback := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		err := known(hostname, remote, key)
-		var keyErr *knownhosts.KeyError
-		var revoked *knownhosts.RevokedError
-		switch {
-		case err == nil:
-		case errors.As(err, &revoked):
-			keyFailure = result.Reason("host_key_revoked")
-		case errors.As(err, &keyErr) && len(keyErr.Want) == 0:
-			keyFailure = result.Reason("host_key_unknown")
-		case errors.As(err, &keyErr):
-			keyFailure = result.Reason("host_key_mismatch")
-		default:
-			keyFailure = result.Reason("host_key_unknown")
-		}
-		return err
-	}
+	callback, keyFailure := pinnedCallback(known)
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(30 * time.Second)
@@ -178,19 +182,96 @@ func (s SSH) Probe(ctx context.Context, host config.Host) Outcome {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+	mode := s.keyExchange(host)
 	clientConfig := &ssh.ClientConfig{
 		User: s.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: callback,
 		HostKeyAlgorithms: hostKeyAlgorithms(known, address), Timeout: time.Until(deadline),
 	}
+	if mode != "" {
+		clientConfig.KeyExchanges = []string{ssh.KeyExchangeMLKEM768X25519}
+	}
 	sshConn, channels, requests, err := ssh.NewClientConn(conn, address, clientConfig)
 	if err != nil {
-		return handshakeOutcome(ctx, err, keyFailure)
+		return handshakeOutcome(ctx, err, *keyFailure, mode)
 	}
 	client := ssh.NewClient(sshConn, channels, requests)
 	defer func() { _ = client.Close() }()
 	outcome := Outcome{SSH: result.OK, SSHLatency: time.Since(start), Exit: -1}
 	outcome.RunLatency = sessionOutcome(ctx, client, deadline, &outcome)
+	if mode == config.KeyExchangeHybridOnly && outcome.SSH == result.OK {
+		outcome.SSH = s.refusesClassical(ctx, address, clientConfig.HostKeyAlgorithms, deadline)
+	}
 	return outcome
+}
+
+// pinnedCallback verifies host keys against known and records why one failed.
+func pinnedCallback(known ssh.HostKeyCallback) (ssh.HostKeyCallback, *string) {
+	var keyFailure string
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := known(hostname, remote, key)
+		var keyErr *knownhosts.KeyError
+		var revoked *knownhosts.RevokedError
+		switch {
+		case err == nil:
+		case errors.As(err, &revoked):
+			keyFailure = result.Reason("host_key_revoked")
+		case errors.As(err, &keyErr) && len(keyErr.Want) == 0:
+			keyFailure = result.Reason("host_key_unknown")
+		case errors.As(err, &keyErr):
+			keyFailure = result.Reason("host_key_mismatch")
+		default:
+			keyFailure = result.Reason("host_key_unknown")
+		}
+		return err
+	}, &keyFailure
+}
+
+func (s SSH) keyExchange(host config.Host) string {
+	if s.KeyExchange == nil {
+		return ""
+	}
+	return s.KeyExchange(host)
+}
+
+// refusesClassical opens a second connection that offers only classical key
+// exchanges and stops right after key exchange. It returns ok when the host
+// refuses, classical_accepted when it agrees, and refusal_check_failed when
+// the answer is unknown.
+func (s SSH) refusesClassical(
+	ctx context.Context,
+	address string,
+	hostKeys []string,
+	deadline time.Time,
+) string {
+	conn, reason := hostDialer(ctx, address, deadline)
+	if reason != "" {
+		return result.Reason("refusal_check_failed")
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return result.Reason("refusal_check_failed")
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	sshConn, _, _, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
+		User: s.User,
+		HostKeyCallback: func(string, net.Addr, ssh.PublicKey) error {
+			return errKeyExchangeDone
+		},
+		HostKeyAlgorithms: hostKeys,
+		KeyExchanges:      classicalKeyExchanges,
+		Timeout:           time.Until(deadline),
+	})
+	if sshConn != nil {
+		_ = sshConn.Close()
+	}
+	if _, negotiation := errors.AsType[*ssh.AlgorithmNegotiationError](err); negotiation {
+		return result.OK
+	}
+	if errors.Is(err, errKeyExchangeDone) {
+		return result.Reason("classical_accepted")
+	}
+	return result.Reason("refusal_check_failed")
 }
 
 // sessionOutcome runs the shell and records the outcome's exit and output.

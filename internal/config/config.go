@@ -7,6 +7,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -220,7 +221,21 @@ type Host struct {
 	Name    string   `json:"name"`
 	Address string   `json:"address"`
 	Expects []string `json:"expects,omitempty"`
+	// KeyExchange overrides Hosts.KeyExchange for this host; "classical"
+	// turns the requirement off.
+	KeyExchange string `json:"keyExchange,omitempty"`
 }
+
+// SSH key exchange requirements of the hosts check.
+const (
+	// KeyExchangeClassical places no requirement on the key exchange.
+	KeyExchangeClassical = "classical"
+	// KeyExchangeHybrid offers only the hybrid ML-KEM key exchange.
+	KeyExchangeHybrid = "hybrid"
+	// KeyExchangeHybridOnly also requires the host to refuse a client that
+	// offers only classical key exchanges.
+	KeyExchangeHybridOnly = "hybrid_only"
+)
 
 type Hosts struct {
 	Schedule
@@ -231,7 +246,26 @@ type Hosts struct {
 	KnownHostsFile string `json:"knownHostsFile"`
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
 	Concurrency    int    `json:"concurrency,omitempty"`
-	Hosts          []Host `json:"hosts"`
+	// KeyExchange is every host's default: "" or "classical", "hybrid" or
+	// "hybrid_only".
+	KeyExchange string `json:"keyExchange,omitempty"`
+	Hosts       []Host `json:"hosts"`
+}
+
+// EffectiveKeyExchange is host's requirement, or "" for none.
+func (h *Hosts) EffectiveKeyExchange(host Host) string {
+	mode := cmp.Or(host.KeyExchange, h.KeyExchange)
+	if mode == KeyExchangeClassical {
+		return ""
+	}
+	return mode
+}
+
+func validKeyExchange(mode string) bool {
+	return slices.Contains(
+		[]string{"", KeyExchangeClassical, KeyExchangeHybrid, KeyExchangeHybridOnly},
+		mode,
+	)
 }
 
 var hostLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
@@ -1295,6 +1329,9 @@ func (h *Hosts) validate() error {
 	if len(h.Hosts) == 0 || len(h.Hosts) > 500 {
 		return errors.New("hosts must list an explicit inventory of 1 to 500 hosts")
 	}
+	if !validKeyExchange(h.KeyExchange) {
+		return errors.New("keyExchange must be classical, hybrid or hybrid_only")
+	}
 	seen := map[string]bool{}
 	for _, host := range h.Hosts {
 		if err := validateHost(host, seen); err != nil {
@@ -1312,6 +1349,12 @@ func validateHost(host Host, seen map[string]bool) error {
 	}
 	if _, err := HostAddress(host.Address); err != nil {
 		return fmt.Errorf("host %s: %w", host.Name, err)
+	}
+	if !validKeyExchange(host.KeyExchange) {
+		return fmt.Errorf(
+			"host %s: keyExchange must be classical, hybrid or hybrid_only",
+			host.Name,
+		)
 	}
 	if err := uniqueNames("expects", host.Expects, false, func(s string) bool {
 		return slices.Contains(HostDimensions, s)

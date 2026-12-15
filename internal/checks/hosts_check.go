@@ -15,6 +15,7 @@ func init() {
 				User:           c.User,
 				PrivateKeyFile: c.PrivateKeyFile,
 				KnownHostsFile: c.KnownHostsFile,
+				KeyExchange:    c.EffectiveKeyExchange,
 			},
 		), nil
 	})
