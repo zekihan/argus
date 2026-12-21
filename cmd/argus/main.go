@@ -29,6 +29,7 @@ import (
 	"github.com/zekihan/argus/internal/status"
 	"github.com/zekihan/argus/internal/store"
 	"github.com/zekihan/argus/internal/ui"
+	"github.com/zekihan/argus/internal/verifylog"
 )
 
 var version = "dev"
@@ -37,6 +38,7 @@ const usage = `Usage:
   argus serve -config FILE [-check-config]
   argus once -check NAME [-config FILE] [-api-url URL] [-snapshot FILE] [-state FILE]
   argus state validate -file FILE
+  argus pgbackrest-verify -log FILE
   argus -version`
 
 // errUnhealthy makes once exit 1 without an error message.
@@ -79,6 +81,8 @@ func run(args []string, stdout io.Writer, logger *slog.Logger) error {
 			return flag.ErrHelp
 		}
 		return validateState(args[2:], stdout)
+	case "pgbackrest-verify":
+		return pgbackrestVerify(args[1:], stdout)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		return flag.ErrHelp
@@ -548,4 +552,41 @@ func validateState(args []string, stdout io.Writer) error {
 		state.MaxBytes,
 	)
 	return err
+}
+
+// pgbackrestVerify judges a `pgbackrest verify --verbose` log file, printing a
+// JSON report and exiting 1 unless at least one backup verified without errors.
+func pgbackrestVerify(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("pgbackrest-verify", flag.ContinueOnError)
+	file := fs.String(
+		"log",
+		"",
+		"Log file of one pgbackrest verify run (--log-level-file=info --verbose)",
+	)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if *file == "" {
+		return errors.New("pgbackrest-verify requires -log")
+	}
+	f, err := os.Open(*file)
+	if err != nil {
+		return errors.New("pgbackrest-verify cannot open the log")
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, verifylog.MaxBytes+1))
+	if err != nil {
+		return errors.New("pgbackrest-verify cannot read the log")
+	}
+	if len(data) > verifylog.MaxBytes {
+		return fmt.Errorf("pgbackrest-verify log exceeds %d bytes", verifylog.MaxBytes)
+	}
+	report := verifylog.Parse(data)
+	if err := json.NewEncoder(stdout).Encode(report); err != nil {
+		return err
+	}
+	if !report.Healthy() {
+		return errUnhealthy
+	}
+	return nil
 }

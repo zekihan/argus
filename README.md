@@ -89,10 +89,19 @@ kubectl --context <ctx> proxy --port 8001 &
 argus once -api-url http://127.0.0.1:8001 -check pki-lifecycle
 argus once -check pki-lifecycle -snapshot certificates.json
 argus state validate -file evidence.json           # check an exported backrestwatch ledger before import
+argus pgbackrest-verify -log /verify/db-verify.log # judge one pgbackrest verify run; exit 0 ok, 1 not ok
 ```
 
 Plain HTTP is accepted only for a loopback origin such as `kubectl proxy`. `once` never writes. A
 failed collection (API error, 403) is reported in the envelope and exits 1, like any unhealthy result.
+
+`pgbackrest verify` exits 0 even when it finds invalid files, so a scheduled verify Job runs it with
+`--verbose --log-level-file=info --log-path=/verify` and then `argus pgbackrest-verify` on that file.
+It prints a JSON report of the newest run (result code, backup and WAL counts, invalid backup labels)
+and exits 1 unless the run ended successfully, logged one `status: ok` block whose counts all agree,
+and verified at least one backup. Result codes: `ok`, `no_run`, `incomplete`, `command_failed`,
+`no_result`, `ambiguous`, `verify_error`, `no_backups`, `unreadable`. The Job's failure then reaches
+the `cronjobs` check.
 
 ## Development
 

@@ -225,6 +225,15 @@ non-zero when unhealthy. For `pki-lifecycle` it has both of `check_postgres_cert
   loopback origin);
 - offline: `argus once -check pki-lifecycle -snapshot certificates.json`.
 
+### The `pgbackrest-verify` CLI
+
+`argus pgbackrest-verify -log FILE` judges the log of one `pgbackrest verify --verbose` run, because
+pgBackRest exits 0 even when verify reports invalid or missing files. Homelab's verify CronJobs run
+the stock pgBackRest image as an init container writing that log to an emptyDir, then Argus as the
+main container; a non-zero exit fails the Job, which `checks.cronjobs` reports (`last_run: failed`,
+and `last_success` once the schedule's maximum age passes). The parser accepts only the newest run
+in the file, recognizes every line of the result block and fails closed on anything else.
+
 `docs/postgres-access-hardening-*.md` move to these commands in the same commit that deletes the
 Python file.
 

@@ -38,6 +38,7 @@ func TestRunRejectsUnexpectedArguments(t *testing.T) {
 		{"serve", []string{"serve", "-config", configFile, "-check-config", "extra"}},
 		{"once", []string{"once", "-config", configFile, "extra", "-check", "externalsecrets"}},
 		{"state validate", []string{"state", "validate", "-file", ledgerFile, "--", "extra"}},
+		{"pgbackrest-verify", []string{"pgbackrest-verify", "-log", ledgerFile, "extra"}},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			var stdout bytes.Buffer
@@ -711,4 +712,50 @@ func waitGET(t *testing.T, url, token string) string {
 	}
 	t.Fatal(last)
 	return ""
+}
+
+func TestPgbackrestVerifyExitStatus(t *testing.T) {
+	ok, err := os.ReadFile("../../internal/verifylog/testdata/ok.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	logger := slog.New(slog.DiscardHandler)
+	var stdout bytes.Buffer
+	if err := run(
+		[]string{"pgbackrest-verify", "-log", write("ok.log", ok)},
+		&stdout,
+		logger,
+	); err != nil ||
+		!strings.Contains(stdout.String(), `"result":"ok"`) {
+		t.Fatalf("ok log: %v, %s", err, stdout.String())
+	}
+	bad := bytes.Replace(ok, []byte("status: ok"), []byte("status: error"), 1)
+	stdout.Reset()
+	if err := run(
+		[]string{"pgbackrest-verify", "-log", write("bad.log", bad)},
+		&stdout,
+		logger,
+	); !errors.Is(
+		err,
+		errUnhealthy,
+	) ||
+		!strings.Contains(stdout.String(), `"result":"verify_error"`) {
+		t.Fatalf("error log: %v, %s", err, stdout.String())
+	}
+	for _, args := range [][]string{
+		{"pgbackrest-verify"},
+		{"pgbackrest-verify", "-log", filepath.Join(dir, "missing.log")},
+	} {
+		if err := run(args, &bytes.Buffer{}, logger); err == nil || errors.Is(err, errUnhealthy) {
+			t.Fatalf("run(%v) = %v, want a usage error", args, err)
+		}
+	}
 }
