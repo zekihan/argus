@@ -37,7 +37,7 @@ func eval(
 ) result.Collection {
 	t.Helper()
 	check := New(cfg, nil, metricsOut != nil)
-	collections := check.Evaluate(groups, now)
+	collections := check.Evaluate(Inventory{Groups: groups}, now)
 	if metricsOut != nil {
 		check.WritePrometheus(metricsOut)
 	}
@@ -114,14 +114,17 @@ func TestPBSMetricDropsTimestampForGroupWithoutBackup(t *testing.T) {
 	check := New(config.PBS{MaxAgeSeconds: 93600}, nil, true)
 	const series = `argus_pbs_last_backup_timestamp_seconds{backup_id="100",backup_type="vm",datastore="truenas"}`
 
-	check.Evaluate([]Group{group("truenas", "vm", "100", last, "")}, now)
+	check.Evaluate(Inventory{Groups: []Group{group("truenas", "vm", "100", last, "")}}, now)
 	var buf bytes.Buffer
 	check.WritePrometheus(&buf)
 	if !strings.Contains(buf.String(), series+" "+strconv.FormatInt(last.Unix(), 10)+"\n") {
 		t.Fatalf("initial metrics = %s", buf.String())
 	}
 
-	collections := check.Evaluate([]Group{group("truenas", "vm", "100", time.Time{}, "")}, now)
+	collections := check.Evaluate(
+		Inventory{Groups: []Group{group("truenas", "vm", "100", time.Time{}, "")}},
+		now,
+	)
 	if got := item(t, collections[0], "truenas/vm/100").Results["freshness"]; got != "no_backup" {
 		t.Fatalf("group without a backup = %s", got)
 	}
@@ -132,6 +135,8 @@ func TestPBSMetricDropsTimestampForGroupWithoutBackup(t *testing.T) {
 	}
 }
 
+// inventoryReader serves its groups, each with one snapshot verified an hour
+// ago, and one OK verify job per datastore that finished an hour ago.
 type inventoryReader struct {
 	groups []Group
 	err    error
@@ -139,6 +144,34 @@ type inventoryReader struct {
 
 func (r *inventoryReader) Groups(context.Context) ([]Group, error) {
 	return r.groups, r.err
+}
+
+func (r *inventoryReader) Snapshots(_ context.Context, store string) ([]Snapshot, error) {
+	var out []Snapshot
+	for _, g := range r.groups {
+		if g.Store == store {
+			out = append(out, Snapshot{
+				Store: g.Store, Type: g.Type, ID: g.ID, Time: g.Last,
+				Verification: VerifyOK, VerifiedAt: time.Now().Add(-time.Hour),
+			})
+		}
+	}
+	return out, nil
+}
+
+func (r *inventoryReader) VerifyJobs(context.Context) ([]VerifyJob, error) {
+	seen := map[string]bool{}
+	var out []VerifyJob
+	for _, g := range r.groups {
+		if !seen[g.Store] {
+			seen[g.Store] = true
+			out = append(out, VerifyJob{
+				Store: g.Store, HasRun: true, OK: true,
+				End: time.Now().Add(-time.Hour), HasEnd: true,
+			})
+		}
+	}
+	return out, nil
 }
 
 func TestPBSMetricFollowsSuccessfulInventory(t *testing.T) {
@@ -154,7 +187,8 @@ func TestPBSMetricFollowsSuccessfulInventory(t *testing.T) {
 	current := strconv.FormatInt(next.Unix(), 10)
 
 	api := &inventoryReader{}
-	cfg := config.PBS{MaxAgeSeconds: 93600, Expected: []string{vm.Key(), ct.Key()}}
+	cfg := verifyConfig()
+	cfg.Expected = []string{vm.Key(), ct.Key()}
 	reg := metrics.New()
 	r := runner.New(slog.New(slog.DiscardHandler), "test", nil, time.Minute)
 	r.SetMetrics(reg)
@@ -241,11 +275,14 @@ func TestExpectedExcludeAndDuplicates(t *testing.T) {
 		group("truenas", "vm", "7", last, "extra"),
 		group("truenas", "ct", "9", last.Add(-100*time.Hour), "retired"),
 	}, now, &buf)
-	if got := item(t, collection, "truenas/vm/100").Results["freshness"]; got != "ambiguous" {
-		t.Fatalf("duplicate = %s", got)
-	}
-	if got := item(t, collection, "truenas/vm/404").Results["freshness"]; got != "missing" {
-		t.Fatalf("missing = %s", got)
+	for target, want := range map[string]string{
+		"truenas/vm/100": "ambiguous",
+		"truenas/vm/404": "missing",
+	} {
+		got := item(t, collection, target).Results
+		if got["freshness"] != want || got["verification"] != want {
+			t.Fatalf("%s = %+v, want %s", target, got, want)
+		}
 	}
 	if collection.Results["inventory"] == result.OK {
 		t.Fatalf("inventory = %s", collection.Results["inventory"])

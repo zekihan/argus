@@ -503,6 +503,9 @@
       "url": "https://192.0.2.63:8007",
       "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "maxAgeSeconds": 93600,
+      "verifyMaxAgeSeconds": 2764800,
+      "verifyGraceSeconds": 172800,
+      "verifyJobMaxAgeSeconds": 691200,
       "maxAgeOverrides": [
         {
           "match": "truenas/vm/401*",

@@ -1,4 +1,4 @@
-// Package pbs reads Proxmox Backup Server datastore groups.
+// Package pbs reads Proxmox Backup Server datastore groups, snapshots and verify jobs.
 package pbs
 
 import (
@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +24,49 @@ import (
 const (
 	maxBody   = 1 << 20
 	maxGroups = 5000
+	// A snapshot listing is about 800 bytes per snapshot, with its file list.
+	maxSnapshotBody = 16 << 20
+	maxSnapshots    = 20000
+	maxVerifyJobs   = 1000
 )
+
+// Verification is a snapshot's last verification outcome.
+type Verification int
+
+const (
+	// Unverified snapshots have never been verified.
+	Unverified Verification = iota
+	VerifyOK
+	VerifyFailed
+	// VerifyUnreadable is a verification Argus cannot trust: an unknown state,
+	// or an ok state whose task UPID carries no readable start time.
+	VerifyUnreadable
+)
+
+// Snapshot is one backup snapshot and its verification.
+type Snapshot struct {
+	Store        string
+	Type         string
+	ID           string
+	Time         time.Time
+	Verification Verification
+	// VerifiedAt is the verify task's start time, set for VerifyOK.
+	VerifiedAt time.Time
+}
+
+func (s Snapshot) Key() string { return s.Store + "/" + s.Type + "/" + s.ID }
+
+// VerifyJob is one configured verify job and its latest run. State and the
+// end time are absent until the job first runs; the API's state text is never
+// kept, only whether it was OK.
+type VerifyJob struct {
+	Store  string
+	HasRun bool
+	OK     bool
+	// End is the latest run's end time, when the API reports one.
+	End    time.Time
+	HasEnd bool
+}
 
 // Group is one backup group: store/type/id and the newest backup time.
 type Group struct {
@@ -194,6 +237,115 @@ func (a *API) Groups(ctx context.Context) ([]Group, error) {
 	return out, nil
 }
 
+// Snapshots lists every snapshot of one datastore with its verification state.
+func (a *API) Snapshots(ctx context.Context, store string) ([]Snapshot, error) {
+	if !config.PBSName(store) {
+		return nil, runner.Fail("invalid_group")
+	}
+	token, err := readToken(a.token)
+	if err != nil {
+		return nil, err
+	}
+	var snapshots []struct {
+		Type         string   `json:"backup-type"`
+		ID           string   `json:"backup-id"`
+		Time         *float64 `json:"backup-time"`
+		Verification *struct {
+			State string `json:"state"`
+			UPID  string `json:"upid"`
+		} `json:"verification"`
+	}
+	path := "/api2/json/admin/datastore/" + url.PathEscape(store) + "/snapshots"
+	if err := a.getLimited(ctx, token, path, &snapshots, maxSnapshotBody); err != nil {
+		return nil, err
+	}
+	if len(snapshots) > maxSnapshots {
+		return nil, runner.Fail("too_many")
+	}
+	out := make([]Snapshot, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		if !config.PBSName(snapshot.Type) || !config.PBSName(snapshot.ID) {
+			return nil, runner.Fail("invalid_group")
+		}
+		if snapshot.Time == nil || *snapshot.Time <= 0 {
+			return nil, runner.Fail("decode")
+		}
+		item := Snapshot{
+			Store: store,
+			Type:  snapshot.Type,
+			ID:    snapshot.ID,
+			Time:  time.Unix(int64(*snapshot.Time), 0).UTC(),
+		}
+		if v := snapshot.Verification; v != nil {
+			switch v.State {
+			case "ok":
+				if started, ok := upidStart(v.UPID); ok {
+					item.Verification, item.VerifiedAt = VerifyOK, started
+				} else {
+					item.Verification = VerifyUnreadable
+				}
+			case "failed":
+				item.Verification = VerifyFailed
+			default:
+				item.Verification = VerifyUnreadable
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// upidStart reads a task's start time from its UPID,
+// UPID:node:pid:pstart:task:starttime:type:id:user:, where starttime is hex
+// Unix seconds. Colons inside the worker id are escaped as \x3a.
+func upidStart(upid string) (time.Time, bool) {
+	fields := strings.Split(upid, ":")
+	if len(fields) < 9 || fields[0] != "UPID" || len(fields[5]) == 0 || len(fields[5]) > 16 {
+		return time.Time{}, false
+	}
+	seconds, err := strconv.ParseUint(fields[5], 16, 63)
+	if err != nil || seconds == 0 || seconds > 1<<40 {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(seconds), 0).UTC(), true
+}
+
+// VerifyJobs lists the configured verify jobs and their latest runs.
+func (a *API) VerifyJobs(ctx context.Context) ([]VerifyJob, error) {
+	token, err := readToken(a.token)
+	if err != nil {
+		return nil, err
+	}
+	var jobs []struct {
+		Store string   `json:"store"`
+		State *string  `json:"last-run-state"`
+		End   *float64 `json:"last-run-endtime"`
+	}
+	if err := a.get(ctx, token, "/api2/json/admin/verify", &jobs); err != nil {
+		return nil, err
+	}
+	if len(jobs) > maxVerifyJobs {
+		return nil, runner.Fail("too_many")
+	}
+	out := make([]VerifyJob, 0, len(jobs))
+	for _, job := range jobs {
+		// A job for a store name Argus cannot match never satisfies a
+		// monitored datastore.
+		if !config.PBSName(job.Store) {
+			continue
+		}
+		item := VerifyJob{Store: job.Store}
+		if job.State != nil {
+			item.HasRun, item.OK = true, *job.State == "OK"
+		}
+		if job.End != nil && *job.End > 0 {
+			item.End, item.HasEnd = time.Unix(int64(*job.End), 0).UTC(), true
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 func readToken(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -219,6 +371,10 @@ func validToken(s string) bool {
 }
 
 func (a *API) get(ctx context.Context, token, path string, dest any) error {
+	return a.getLimited(ctx, token, path, dest, maxBody)
+}
+
+func (a *API) getLimited(ctx context.Context, token, path string, dest any, limit int) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
 		return runner.Fail("request_failed")
@@ -232,8 +388,8 @@ func (a *API) get(ctx context.Context, token, path string, dest any) error {
 		return runner.Fail("request_failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil || len(body) > maxBody {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil || len(body) > limit {
 		return runner.Fail("decode")
 	}
 	switch resp.StatusCode {

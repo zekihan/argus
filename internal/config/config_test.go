@@ -197,6 +197,9 @@ func TestSectionValidation(t *testing.T) {
 		"pbs glob age":        `"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat("a", 64) + `","maxAgeOverrides":[{"match":"truenas/vm/401*","maxAgeSeconds":0}]}`,
 		"pbs glob duplicate":  `"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat("a", 64) + `","maxAgeOverrides":[{"match":"*/*/*","maxAgeSeconds":1},{"match":"*/*/*","maxAgeSeconds":2}]}`,
 		"pbs bad glob":        `"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat("a", 64) + `","maxAgeOverrides":[{"match":"truenas/vm","maxAgeSeconds":1}]}`,
+		"pbs verify age":      `"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat("a", 64) + `","verifyMaxAgeSeconds":-1}`,
+		"pbs verify grace":    `"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat("a", 64) + `","verifyGraceSeconds":31622401}`,
+		"pbs verify job age":  `"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat("a", 64) + `","verifyJobMaxAgeSeconds":-5}`,
 		"doh http url":        `"doh":{"url":"http://dns.example.com/dns-query","name":"a.example","expectedIPv4":"1.1.1.1"}`,
 		"doh url query":       `"doh":{"url":"https://dns.example.com/dns-query?dns=x","name":"a.example","expectedIPv4":"1.1.1.1"}`,
 		"doh url credentials": `"doh":{"url":"https://u:p@dns.example.com/dns-query","name":"a.example","expectedIPv4":"1.1.1.1"}`,
@@ -220,7 +223,10 @@ func TestPBSDefaultsAndColonFingerprint(t *testing.T) {
 			`{"checks":{"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/var/run/argus-pbs/token","fingerprint":"AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"}}}`,
 		),
 	)
-	if err != nil || c.Checks.PBS.MaxAgeSeconds != 26*3600 {
+	if err != nil || c.Checks.PBS.MaxAgeSeconds != 26*3600 ||
+		c.Checks.PBS.VerifyMaxAgeSeconds != 2764800 ||
+		c.Checks.PBS.VerifyGraceSeconds != 172800 ||
+		c.Checks.PBS.VerifyJobMaxAgeSeconds != 691200 {
 		t.Fatal(err, c.Checks.PBS)
 	}
 	c, err = Parse(
@@ -239,6 +245,22 @@ func TestPBSDefaultsAndColonFingerprint(t *testing.T) {
 	}
 	if age, ok := c.Checks.PBS.MaxAge("truenas/vm/104"); !ok || age != 26*3600 {
 		t.Fatalf("default max age = %d %v", age, ok)
+	}
+}
+
+func TestPBSVerifyLimits(t *testing.T) {
+	c, err := Parse(
+		[]byte(
+			`{"checks":{"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/token","fingerprint":"` + strings.Repeat(
+				"ab",
+				32,
+			) + `","verifyMaxAgeSeconds":86400,"verifyGraceSeconds":3600,"verifyJobMaxAgeSeconds":7200}}}`,
+		),
+	)
+	if err != nil || c.Checks.PBS.VerifyMaxAgeSeconds != 86400 ||
+		c.Checks.PBS.VerifyGraceSeconds != 3600 ||
+		c.Checks.PBS.VerifyJobMaxAgeSeconds != 7200 {
+		t.Fatal(err, c.Checks.PBS)
 	}
 }
 

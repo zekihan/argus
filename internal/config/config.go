@@ -184,6 +184,19 @@ type ArgoCD struct {
 // defaultPBSMaxAgeSeconds is 26h: a nightly vzdump may finish after midnight.
 const defaultPBSMaxAgeSeconds = 26 * 3600
 
+// defaultPBSVerifyMaxAgeSeconds is 32 days: a verify job re-verifies snapshots
+// after 30 days, so its oldest verification may be a day or two older, and
+// every store still has an integrity check within 35 days.
+const defaultPBSVerifyMaxAgeSeconds = 32 * 86400
+
+// defaultPBSVerifyGraceSeconds is 2 days: a new snapshot waits for the next
+// daily verify job before it counts as unverified.
+const defaultPBSVerifyGraceSeconds = 2 * 86400
+
+// defaultPBSVerifyJobMaxAgeSeconds is 8 days, so a weekly verify job that slips
+// by a day still passes.
+const defaultPBSVerifyJobMaxAgeSeconds = 8 * 86400
+
 // PBSMaxAgeOverride replaces maxAgeSeconds for backup groups whose key matches
 // Match. Match is store/type/id; * and ? Apply inside one segment and do not
 // cross a slash. The first listed override is not special: overlapping matches
@@ -206,6 +219,12 @@ type PBS struct {
 	MaxAgeOverrides []PBSMaxAgeOverride `json:"maxAgeOverrides,omitempty"`
 	Expected        []string            `json:"expected,omitempty"`
 	Exclude         []string            `json:"exclude,omitempty"`
+	// VerifyMaxAgeSeconds bounds the age of a group's oldest snapshot verification.
+	VerifyMaxAgeSeconds int `json:"verifyMaxAgeSeconds,omitempty"`
+	// VerifyGraceSeconds is how long a new snapshot may stay unverified.
+	VerifyGraceSeconds int `json:"verifyGraceSeconds,omitempty"`
+	// VerifyJobMaxAgeSeconds bounds the age of a datastore's latest OK verify job run.
+	VerifyJobMaxAgeSeconds int `json:"verifyJobMaxAgeSeconds,omitempty"`
 }
 
 type Nodes struct {
@@ -752,8 +771,14 @@ func (c *Config) applyDefaultsRest() {
 		h.TimeoutSeconds = orDefault(h.TimeoutSeconds, 30)
 		h.Concurrency = orDefault(h.Concurrency, 8)
 	}
-	if p := k.PBS; p != nil && p.MaxAgeSeconds == 0 {
-		p.MaxAgeSeconds = defaultPBSMaxAgeSeconds
+	if p := k.PBS; p != nil {
+		p.MaxAgeSeconds = orDefault(p.MaxAgeSeconds, defaultPBSMaxAgeSeconds)
+		p.VerifyMaxAgeSeconds = orDefault(p.VerifyMaxAgeSeconds, defaultPBSVerifyMaxAgeSeconds)
+		p.VerifyGraceSeconds = orDefault(p.VerifyGraceSeconds, defaultPBSVerifyGraceSeconds)
+		p.VerifyJobMaxAgeSeconds = orDefault(
+			p.VerifyJobMaxAgeSeconds,
+			defaultPBSVerifyJobMaxAgeSeconds,
+		)
 	}
 	if x := k.CT; x != nil {
 		x.applyDefaults(c)
@@ -1101,8 +1126,18 @@ func (p *PBS) validate() error {
 	if p.CAFile == "" && p.Fingerprint == "" {
 		return errors.New("caFile or fingerprint must pin the PBS certificate")
 	}
-	if err := seconds("maxAgeSeconds", p.MaxAgeSeconds, true); err != nil {
-		return err
+	for _, limit := range []struct {
+		name  string
+		value int
+	}{
+		{"maxAgeSeconds", p.MaxAgeSeconds},
+		{"verifyMaxAgeSeconds", p.VerifyMaxAgeSeconds},
+		{"verifyGraceSeconds", p.VerifyGraceSeconds},
+		{"verifyJobMaxAgeSeconds", p.VerifyJobMaxAgeSeconds},
+	} {
+		if err := seconds(limit.name, limit.value, true); err != nil {
+			return err
+		}
 	}
 	if err := p.validateMaxAgeOverrides(); err != nil {
 		return err

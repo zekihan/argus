@@ -188,6 +188,15 @@ checks:
     maxAgeSeconds: 93600
     # Globs of store/type/id. * and ? stay inside one segment.
     maxAgeOverrides: []
+    # Every group's oldest snapshot verification must be newer than this. 32
+    # days: verify jobs re-verify after 30 days, and a store needs an integrity
+    # check within 35.
+    verifyMaxAgeSeconds: 2764800
+    # A new snapshot may stay unverified this long before it fails.
+    verifyGraceSeconds: 172800
+    # Every datastore with a monitored group needs a verify job, in any
+    # namespace, whose latest run is OK and ended within this long.
+    verifyJobMaxAgeSeconds: 691200
     fingerprint: ""
     expected: []
     exclude: []

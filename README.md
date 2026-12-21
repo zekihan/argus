@@ -32,7 +32,7 @@ results (`apiserver`, `sample_fresh`).
 
 | Route | Body |
 | --- | --- |
-| `/metrics` on `:9090` (`metricsAddress`, empty disables) | Internal Prometheus endpoint with `http_requests_total` and `http_request_duration_seconds` by method, route, status and `consumer`, `argus_collection_healthy` by collection, `argus_pbs_last_backup_timestamp_seconds` by datastore, backup type and backup id, `argus_truenas_task_last_success_timestamp_seconds` by task kind and name, plus Go runtime and process metrics |
+| `/metrics` on `:9090` (`metricsAddress`, empty disables) | Internal Prometheus endpoint with `http_requests_total` and `http_request_duration_seconds` by method, route, status and `consumer`, `argus_collection_healthy` by collection, `argus_pbs_last_backup_timestamp_seconds` and `argus_pbs_oldest_verification_timestamp_seconds` by datastore, backup type and backup id, `argus_truenas_task_last_success_timestamp_seconds` by task kind and name, plus Go runtime and process metrics |
 | `/v1/<collection>/<item>` | one item: `results` per dimension plus `collection`, raw `values` |
 | `/v1/<collection>` | per dimension `ok` or the failing items, plus `collection` and `inventory`; `items` gives each item's verdict |
 | `/v1/checks` | every route and its verdict; `results.apiserver` and `results.sample_fresh` describe the process |
