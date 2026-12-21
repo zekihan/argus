@@ -20,8 +20,11 @@ else
     refs/tags/v*) current=${GITHUB_REF#refs/tags/v} ;;
   esac
   tags=${TAGS-$(git tag --list 'v*')}
+  # Tags listed in scripts/unpublished-releases never published a chart.
+  unpublished=${UNPUBLISHED-$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' scripts/unpublished-releases)}
+  printf '%s\n' "${current:-no-current-release}" "$unpublished" > "$work/skip"
   version=$(printf '%s\n' "$tags" | sed -n 's/^v\(\(0\|[1-9][0-9]*\)\.\(0\|[1-9][0-9]*\)\.\(0\|[1-9][0-9]*\)\)$/\1/p' |
-    grep -vxF "${current:-no-current-release}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)
+    grep -vxF -f "$work/skip" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)
   if [ -n "${SELECT_ONLY:-}" ]; then
     printf '%s\n' "$version"
     exit 0

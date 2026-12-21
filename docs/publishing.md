@@ -25,6 +25,9 @@ A tag builds fresh artifacts, publishes immutable `X.Y.Z` images to both registr
 verifies them, moves `latest` forward and creates the GitHub release last. An identical
 existing version is a no-op; different content fails. Fix a bad release with a new
 patch version. Old published tags remain available.
+A tag whose run stopped before anything was published is not a release: list its
+version in `scripts/unpublished-releases` so the released-chart check skips it, and
+release the fix as the next patch version.
 
 Publishing uses full-SHA pins to `zekihan/release-workflows`. Review pin updates;
 the shared workflow embeds its helpers rather than fetching executable scripts from

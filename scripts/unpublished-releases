@@ -1,0 +1,5 @@
+# Stable tags whose publication stopped before any image or chart was pushed.
+# They are not releases, so the released-chart check never selects them.
+# One version per line; never list a version that published anything.
+0.14.0
+0.14.1
