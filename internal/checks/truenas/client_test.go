@@ -472,7 +472,11 @@ func TestInventoryHandlesFragmentsPingsAndNotifications(t *testing.T) {
 				}
 				pongs <- payload
 			}
-			data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": body})
+			data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": body})
+			if err != nil {
+				t.Errorf("marshal: %v", err)
+				return
+			}
 			half := len(data) / 2
 			s.frame(false, opText, data[:half])
 			s.frame(true, opContinuation, data[half:])
