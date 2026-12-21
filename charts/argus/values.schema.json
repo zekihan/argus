@@ -398,6 +398,31 @@
         }
       }
     },
+    "truenas": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "secretKey": {
+          "$ref": "#/definitions/secretKey"
+        },
+        "caBundle": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingConfigMap": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
     "state": {
       "type": "object",
       "additionalProperties": false,
@@ -1731,6 +1756,123 @@
               "items": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,63})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,63})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,63})$"
+              }
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "truenas": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "alert": {
+              "$ref": "#/definitions/alertPolicy"
+            },
+            "alertUnit": {
+              "enum": [
+                "collection",
+                "item"
+              ]
+            },
+            "dependsOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/alertGate"
+              }
+            },
+            "gate": {
+              "$ref": "#/definitions/alertGate"
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "collectionTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "maxSampleAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "url": {
+              "type": "string"
+            },
+            "fingerprint": {
+              "type": "string"
+            },
+            "serverName": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            },
+            "cloudSyncMaxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "snapshotMaxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "replicationMaxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "scrubMaxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            "maxAgeOverrides": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "target",
+                  "maxAgeSeconds"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "string",
+                    "maxLength": 253,
+                    "pattern": "^(cloudsync|scrub|snapshot|replication)/[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9][A-Za-z0-9_.:-]*)*$"
+                  },
+                  "maxAgeSeconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 31622400
+                  }
+                }
+              }
+            },
+            "expected": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^(cloudsync|scrub|snapshot|replication)/[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9][A-Za-z0-9_.:-]*)*$"
+              }
+            },
+            "exclude": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^(cloudsync|scrub|snapshot|replication)/[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9][A-Za-z0-9_.:-]*)*$"
               }
             }
           },

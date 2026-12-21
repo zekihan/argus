@@ -164,6 +164,12 @@ chart-managed paths, and one section per enabled check.
 {{- $_ := set $copy "caFile" "/config/pbs-ca.pem" -}}
 {{- end -}}
 {{- end -}}
+{{- if eq $name "truenas" -}}
+{{- $_ := set $copy "apiKeyFile" "/var/run/argus-truenas/api_key" -}}
+{{- if $.Values.truenas.caBundle.existingConfigMap -}}
+{{- $_ := set $copy "caFile" "/etc/argus/truenas-ca/ca.crt" -}}
+{{- end -}}
+{{- end -}}
 {{- if eq $name "upstreams" -}}
 {{- $_ := set $copy "enabled" true -}}
 {{- with $.Values.upstreams.existingSecret -}}

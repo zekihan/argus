@@ -199,6 +199,9 @@ func onceOne(
 	if name == "pbs" && !strings.Contains(stdout.String(), "token_unreadable") {
 		t.Fatalf("stdout = %s, want token_unreadable", stdout.String())
 	}
+	if name == "truenas" && !strings.Contains(stdout.String(), "api_key_unreadable") {
+		t.Fatalf("stdout = %s, want api_key_unreadable", stdout.String())
+	}
 }
 
 func TestPKILifecycleSnapshot(t *testing.T) {
@@ -367,8 +370,12 @@ func TestOnceFailsClosedForEveryCheck(t *testing.T) {
 			"ab",
 			32,
 		) + `"}}}`,
+		"truenas": `{"checks":{"truenas":{"url":"https://127.0.0.1:1","username":"argus","apiKeyFile":"/no/such/truenas-key","fingerprint":"` + strings.Repeat(
+			"ab",
+			32,
+		) + `"}}}`,
 	}
-	nonAPI := map[string]bool{"doh": true, "hosts": true, "pbs": true}
+	nonAPI := map[string]bool{"doh": true, "hosts": true, "pbs": true, "truenas": true}
 	for name, body := range configs {
 		t.Run(name, func(t *testing.T) {
 			onceOne(t, dir, name, body, logger, nonAPI[name], forbidden.URL, secret)

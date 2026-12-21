@@ -29,6 +29,14 @@
     "secretKey": "token",
     "ca": "-----BEGIN CERTIFICATE-----\nMIIBdummy\n-----END CERTIFICATE-----\n"
   },
+  "truenas": {
+    "existingSecret": "argus-truenas",
+    "secretKey": "api_key",
+    "caBundle": {
+      "existingConfigMap": "device-ca",
+      "key": "ca.crt"
+    }
+  },
   "config": {
     "pollIntervalSeconds": 60,
     "maxSampleAgeSeconds": 180,
@@ -506,6 +514,39 @@
       ],
       "exclude": [
         "truenas/vm/retired"
+      ]
+    },
+    "truenas": {
+      "enabled": true,
+      "alert": "backups",
+      "alertUnit": "item",
+      "dependsOn": [
+        "apiserver"
+      ],
+      "gate": "truenas-gate",
+      "intervalSeconds": 300,
+      "collectionTimeoutSeconds": 40,
+      "maxSampleAgeSeconds": 900,
+      "url": "https://192.0.2.60",
+      "serverName": "truenas.example.com",
+      "username": "argus",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "cloudSyncMaxAgeSeconds": 93600,
+      "snapshotMaxAgeSeconds": 93600,
+      "replicationMaxAgeSeconds": 93600,
+      "scrubMaxAgeSeconds": 3024000,
+      "maxAgeOverrides": [
+        {
+          "target": "cloudsync/tank/weekly",
+          "maxAgeSeconds": 691200
+        }
+      ],
+      "expected": [
+        "cloudsync/tank/photos",
+        "scrub/tank"
+      ],
+      "exclude": [
+        "snapshot/tank/scratch"
       ]
     },
     "doh": {

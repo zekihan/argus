@@ -69,6 +69,7 @@ func TestKubernetes(t *testing.T) {
 		{"hosts only", `{"checks":{"hosts":{"privateKeyFile":"/tmp/key","knownHostsFile":"/tmp/known","hosts":[{"name":"bastion","address":"192.0.2.10"}]}}}`, false},
 		{"doh and hosts", `{"checks":{"doh":{"url":"https://dns.example.com/dns-query","name":"example.com","expectedIPv4":"192.0.2.1"},"hosts":{"privateKeyFile":"/tmp/key","knownHostsFile":"/tmp/known","hosts":[{"name":"bastion","address":"192.0.2.10"}]}}}`, false},
 		{"pbs only", `{"checks":{"pbs":{"url":"https://192.0.2.63:8007","tokenFile":"/tmp/pbs-token","fingerprint":"` + strings.Repeat("a", 64) + `"}}}`, false},
+		{"truenas only", `{"checks":{"truenas":{"url":"https://192.0.2.60","username":"argus","apiKeyFile":"/tmp/truenas-key","fingerprint":"` + strings.Repeat("a", 64) + `"}}}`, false},
 		{"nodes needs the API", `{"checks":{"nodes":{"expected":["node-a"]}}}`, true},
 		{"doh plus cronjobs needs the API", `{"checks":{"doh":{"url":"https://dns.example.com/dns-query","name":"example.com","expectedIPv4":"192.0.2.1"},"cronjobs":{"items":[{"namespace":"app","name":"job","maxAgeSeconds":60}]}}}`, true},
 	} {
@@ -94,7 +95,8 @@ const everyCheckJSON = `{
     "pki": {"rootSHA256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expectedCertificates":[{"namespace":"cert-manager","name":"selfsigned-ca"}],"expectedBundles":["bridge-ca"]},
     "externalsecrets": {"expectedExternalSecrets":[{"namespace":"apps","name":"example"}],"expectedSecretStores":[{"namespace":"apps","name":"vault"}]},
     "argocd": {"namespace":"argocd","expected":["root"]},
-    "pbs": {"url":"https://192.0.2.63:8007","tokenFile":"/tmp/pbs-token","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    "pbs": {"url":"https://192.0.2.63:8007","tokenFile":"/tmp/pbs-token","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "truenas": {"url":"https://192.0.2.60","username":"argus","apiKeyFile":"/tmp/truenas-key","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   }
 }`
 

@@ -184,6 +184,8 @@ func (v fullChartValues) checkConfig(t *testing.T) map[string]any {
 			section["privateKeyFile"], section["knownHostsFile"] = "/var/run/argus-ssh/ssh_private_key", "/config/known_hosts"
 		case "pbs":
 			section["tokenFile"], section["caFile"] = "/var/run/argus-pbs/token", "/config/pbs-ca.pem"
+		case checkTrueNAS:
+			section["apiKeyFile"], section["caFile"] = "/var/run/argus-truenas/api_key", "/etc/argus/truenas-ca/ca.crt"
 		case "upstreams":
 			section["githubTokenFile"] = "/etc/argus/github/token"
 			section["enabled"] = true
@@ -266,7 +268,8 @@ var chartManaged = map[string]bool{
 	".checks.hosts.privateKeyFile": true, ".checks.hosts.knownHostsFile": true,
 	".checks.pbs.tokenFile": true, ".checks.pbs.caFile": true,
 	".checks.upstreams.githubTokenFile": true, ".checks.upstreams.catalogFile": true,
-	".checks.ct.apiTokenFile": true,
+	".checks.ct.apiTokenFile":    true,
+	".checks.truenas.apiKeyFile": true, ".checks.truenas.caFile": true,
 }
 
 // matchSchema requires every struct in t to be a closed schema object whose

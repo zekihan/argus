@@ -39,6 +39,7 @@ networkPolicy:
 | `tls.certificate.create`, `issuerRef`, `dnsNames` | optional cert-manager Certificate `<fullname>-tls`; DNS names default to the Service names |
 | `ssh.existingSecret`, `secretKey`, `knownHosts` | the hosts check's private key and reviewed known_hosts; required only with `checks.hosts` |
 | `pbs.existingSecret`, `secretKey`, `ca` | the PBS API token (`user@realm!tokenid:secret`) and an optional PEM CA; required only with `checks.pbs`. `checks.pbs.fingerprint` or `pbs.ca` pins the server certificate |
+| `truenas.existingSecret`, `secretKey`, `caBundle.existingConfigMap`, `caBundle.key` | the TrueNAS API key (`api_key`) of a user whose privilege needs only the `CLOUD_SYNC_READ`, `POOL_READ`, `SNAPSHOT_TASK_READ` and `REPLICATION_TASK_READ` roles, and an optional ConfigMap holding the CA of the TrueNAS certificate, mounted at `/etc/argus/truenas-ca/ca.crt`; required only with `checks.truenas`. `checks.truenas.fingerprint` or the CA bundle pins the server certificate; `checks.truenas.serverName` names the certificate when `url` is an address |
 | `state.configMap.enabled`, `state.configMapName` | true; create the legacy pgBackRest ledger ConfigMap named `argus-state` |
 | `state.existingConfigMap` | unset; name of an externally managed ledger ConfigMap in the release namespace, usable when `state.configMap.enabled` is false and SQLite is disabled |
 | `store.enabled` | false; enable SQLite and mount its claim at `/data` |
@@ -92,6 +93,7 @@ networkPolicy:
 | argocd | Role list `applications` in the Argo CD namespace |
 | hosts | none |
 | pbs | none (PBS API token from `pbs.existingSecret`; certificate pinned by fingerprint or `pbs.ca`) |
+| truenas | none (TrueNAS API key from `truenas.existingSecret`; certificate pinned by fingerprint or the `truenas.caBundle` ConfigMap) |
 
 No rule grants Secrets, pods or `nodes/proxy`. The service-account token is
 projected only into the Argus container. Every Role namespace must be a

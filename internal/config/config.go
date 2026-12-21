@@ -340,6 +340,7 @@ type Checks struct {
 	PBS             *PBS             `json:"pbs,omitempty"`
 	Upstreams       *Upstreams       `json:"upstreams,omitempty"`
 	CT              *CT              `json:"ct,omitempty"`
+	TrueNAS         *TrueNAS         `json:"truenas,omitempty"`
 }
 
 type Config struct {
@@ -728,6 +729,12 @@ func (c *Config) Enabled() []EnabledCheck {
 		func() (Schedule, AlertSettings) { return k.CT.Schedule, k.CT.AlertSettings },
 		func() error { return k.CT.validate() },
 	)
+	add(
+		k.TrueNAS != nil,
+		checkTrueNAS,
+		func() (Schedule, AlertSettings) { return k.TrueNAS.Schedule, k.TrueNAS.AlertSettings },
+		func() error { return k.TrueNAS.validate() },
+	)
 	return out
 }
 
@@ -750,6 +757,9 @@ func (c *Config) applyDefaultsRest() {
 	}
 	if x := k.CT; x != nil {
 		x.applyDefaults(c)
+	}
+	if t := k.TrueNAS; t != nil {
+		t.applyDefaults()
 	}
 }
 

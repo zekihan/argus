@@ -18,7 +18,7 @@ DEFAULTS = CHART / "ci/default-values.yaml"
 ALL_CHECKS = CHART / "ci/all-checks-values.yaml"
 FULL_CONFIG = CHART / "ci/full-config-values.yaml"
 STORE = CHART / "ci/store-values.yaml"
-CHECKS = ["doh", "pvcs", "hosts", "nodes", "postgres", "pgbackrest", "longhorn", "cronjobs", "certificates", "pki", "externalsecrets", "argocd", "pbs"]
+CHECKS = ["doh", "pvcs", "hosts", "nodes", "postgres", "pgbackrest", "longhorn", "cronjobs", "certificates", "pki", "externalsecrets", "argocd", "pbs", "truenas"]
 
 
 def run(*args, release="argus", namespace="argus"):
@@ -200,7 +200,7 @@ class ChartTests(unittest.TestCase):
             json.dump(config, f)
             f.flush()
             for check in CHECKS:
-                if check in ("hosts", "doh", "pbs"):
+                if check in ("hosts", "doh", "pbs", "truenas"):
                     continue
                 RecordingAPI.requests = []
                 subprocess.run([str(ROOT / "dist/argus"), "once", "-config", f.name, "-check", check, "-api-url", origin], capture_output=True)
@@ -259,6 +259,8 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(config["checks"]["hosts"]["knownHostsFile"], "/config/known_hosts")
         self.assertEqual(config["checks"]["pbs"]["tokenFile"], "/var/run/argus-pbs/token")
         self.assertNotIn("caFile", config["checks"]["pbs"])
+        self.assertEqual(config["checks"]["truenas"]["apiKeyFile"], "/var/run/argus-truenas/api_key")
+        self.assertEqual(config["checks"]["truenas"]["caFile"], "/etc/argus/truenas-ca/ca.crt")
         check_config(config)
         known_hosts = next(d for d in kind(docs, "ConfigMap") if "config.json" in d["data"])["data"]["known_hosts"]
         self.assertIn("ssh-ed25519", known_hosts)
@@ -295,6 +297,8 @@ class ChartTests(unittest.TestCase):
                 expected.update(enabled=True, githubTokenFile="/etc/argus/github/token")
             if name == "ct":
                 expected.update(apiTokenFile="/etc/argus/certspotter/token")
+            if name == "truenas":
+                expected.update(apiKeyFile="/var/run/argus-truenas/api_key", caFile="/etc/argus/truenas-ca/ca.crt")
             self.assertEqual(config["checks"][name], expected, name)
 
     def test_probe_groups_mounts_egress_and_checksum(self):
@@ -533,6 +537,7 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(set().union(*only.values()), everything)
         self.assertEqual(only["hosts"], set())
         self.assertEqual(only["pbs"], set())
+        self.assertEqual(only["truenas"], set())
         self.assertEqual(only["argocd"], {("Role", "argocd", "argoproj.io", "applications", "list")})
         self.assertEqual({p for p in everything if p[3] == "configmaps"}, {("Role", "argus", "", "configmaps", "get"), ("Role", "argus", "", "configmaps", "update")})
         self.assertTrue({p for p in everything if p[3] == "configmaps"} <= only["pgbackrest"])
@@ -681,6 +686,10 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(volumes["ssh"]["secret"]["items"], [{"key": "ssh_private_key", "path": "ssh_private_key"}])
         self.assertEqual(volumes["pbs"]["secret"]["items"], [{"key": "token", "path": "token"}])
         self.assertEqual(volumes["pbs"]["secret"]["secretName"], "argus-pbs")
+        self.assertEqual(volumes["truenas"]["secret"], {"secretName": "argus-truenas", "defaultMode": 0o440, "items": [{"key": "api_key", "path": "api_key"}]})
+        self.assertEqual(volumes["truenas-ca"]["configMap"], {"name": "device-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]})
+        self.assertEqual(mounts["truenas"]["mountPath"], "/var/run/argus-truenas")
+        self.assertEqual(mounts["truenas-ca"]["mountPath"], "/etc/argus/truenas-ca")
         self.assertFalse(kind(docs, "Secret"))
         config = config_of(docs)
         self.assertEqual(config["tokenFile"], mounts["api-auth"]["mountPath"] + "/token")
@@ -758,6 +767,36 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(config_of(docs)["checks"]["ct"]["apiTokenFile"], "/etc/argus/certspotter/token")
         volumes = {volume["name"]: volume for volume in pod_of(docs)["volumes"]}
         self.assertEqual(volumes["certspotter"]["secret"]["items"], [{"key": "token", "path": "token"}])
+
+    def test_truenas_needs_a_secret_and_a_pin(self):
+        base = all_checks_values()
+        no_secret = copy.deepcopy(base)
+        no_secret["truenas"]["existingSecret"] = ""
+        shared = copy.deepcopy(base)
+        shared["truenas"]["existingSecret"] = shared["pbs"]["existingSecret"]
+        unpinned = copy.deepcopy(base)
+        unpinned["truenas"]["caBundle"]["existingConfigMap"] = ""
+        bad_key = copy.deepcopy(base)
+        bad_key["checks"]["truenas"]["expected"] = ["vm/100"]
+        for candidate, message in (
+            (no_secret, "truenas.existingSecret must name"),
+            (shared, "truenas.existingSecret must differ"),
+            (unpinned, "must pin the TrueNAS certificate"),
+            (bad_key, "expected"),
+        ):
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as f:
+                yaml.safe_dump(candidate, f)
+                f.flush()
+                result = run("-f", f.name)
+            self.assertNotEqual(result.returncode, 0, message)
+            self.assertIn(message, result.stderr)
+        pinned = copy.deepcopy(unpinned)
+        pinned["checks"]["truenas"]["fingerprint"] = "a" * 64
+        docs = render_values(pinned)
+        config = config_of(docs)
+        self.assertNotIn("caFile", config["checks"]["truenas"])
+        self.assertNotIn("truenas-ca", {volume["name"] for volume in pod_of(docs)["volumes"]})
+        check_config(config)
 
     def test_required_values_fail_closed(self):
         for args, message in (

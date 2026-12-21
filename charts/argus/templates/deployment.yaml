@@ -13,6 +13,20 @@
 {{- if and $pbs (not .Values.checks.pbs.fingerprint) (not .Values.pbs.ca) -}}
 {{- fail "checks.pbs.fingerprint or pbs.ca must pin the PBS certificate" -}}
 {{- end -}}
+{{- $truenas := .Values.checks.truenas.enabled -}}
+{{- $truenasCA := .Values.truenas.caBundle.existingConfigMap -}}
+{{- if $truenas -}}
+{{- $secret := .Values.truenas.existingSecret -}}
+{{- if not $secret -}}
+{{- fail "truenas.existingSecret must name the TrueNAS API key Secret when checks.truenas is enabled" -}}
+{{- end -}}
+{{- if or (eq $secret (.Values.accessControl.existingSecret | default "")) (eq $secret (.Values.ssh.existingSecret | default "")) (eq $secret (.Values.pbs.existingSecret | default "")) -}}
+{{- fail "truenas.existingSecret must differ from the API, SSH and PBS secrets" -}}
+{{- end -}}
+{{- if and (not .Values.checks.truenas.fingerprint) (not $truenasCA) -}}
+{{- fail "checks.truenas.fingerprint or truenas.caBundle.existingConfigMap must pin the TrueNAS certificate" -}}
+{{- end -}}
+{{- end -}}
 {{- $tolerations := .Values.tolerations | default list -}}
 {{- if .Values.store.enabled -}}
 {{- range list "node.kubernetes.io/not-ready" "node.kubernetes.io/unreachable" -}}
@@ -149,6 +163,16 @@ spec:
               mountPath: /var/run/argus-pbs
               readOnly: true
             {{- end }}
+            {{- if $truenas }}
+            - name: truenas
+              mountPath: /var/run/argus-truenas
+              readOnly: true
+            {{- if $truenasCA }}
+            - name: truenas-ca
+              mountPath: /etc/argus/truenas-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
       volumes:
         - name: kubernetes-api-access
           projected:
@@ -283,6 +307,23 @@ spec:
             items:
               - key: {{ .Values.pbs.secretKey | default "token" | quote }}
                 path: token
+        {{- end }}
+        {{- if $truenas }}
+        - name: truenas
+          secret:
+            secretName: {{ .Values.truenas.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.truenas.secretKey | default "api_key" | quote }}
+                path: api_key
+        {{- if $truenasCA }}
+        - name: truenas-ca
+          configMap:
+            name: {{ $truenasCA | quote }}
+            items:
+              - key: {{ .Values.truenas.caBundle.key | default "ca.crt" | quote }}
+                path: ca.crt
+        {{- end }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

@@ -507,6 +507,8 @@ func onlyCheck(all config.Checks, name string) config.Checks {
 		only.Upstreams = all.Upstreams
 	case "ct":
 		only.CT = all.CT
+	case "truenas":
+		only.TrueNAS = all.TrueNAS
 	}
 	return only
 }

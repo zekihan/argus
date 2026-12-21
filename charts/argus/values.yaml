@@ -57,6 +57,16 @@ pbs:
   secretKey: token
   ca: ""
 
+# TrueNAS API key of a read-only user. Required only when checks.truenas is
+# enabled. caBundle names a ConfigMap with the CA that signed the TrueNAS
+# certificate; otherwise checks.truenas.fingerprint pins the server leaf.
+truenas:
+  existingSecret: ""
+  secretKey: api_key
+  caBundle:
+    existingConfigMap: ""
+    key: ca.crt
+
 # Secret holding the GitHub token for checks.upstreams.
 upstreams:
   existingSecret: ""
@@ -179,6 +189,25 @@ checks:
     # Globs of store/type/id. * and ? stay inside one segment.
     maxAgeOverrides: []
     fingerprint: ""
+    expected: []
+    exclude: []
+  truenas:
+    enabled: false
+    # https://<address>; the check upgrades /api/current to a websocket.
+    url: ""
+    # TLS name to verify when url is an address, such as truenas.example.com.
+    serverName: ""
+    # The user that owns the API key in truenas.existingSecret.
+    username: ""
+    fingerprint: ""
+    # 26h for daily cloud syncs, snapshots and replications.
+    cloudSyncMaxAgeSeconds: 93600
+    snapshotMaxAgeSeconds: 93600
+    replicationMaxAgeSeconds: 93600
+    # 35 days for monthly scrubs, which can run for more than a day.
+    scrubMaxAgeSeconds: 3024000
+    # Exact item keys, such as {target: cloudsync/tank/photos, maxAgeSeconds: 691200}.
+    maxAgeOverrides: []
     expected: []
     exclude: []
   upstreams:

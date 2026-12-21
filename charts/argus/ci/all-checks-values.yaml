@@ -14,11 +14,20 @@ ssh:
     192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyExampleOnlyExampleOnlyExample
 pbs:
   existingSecret: argus-pbs
+truenas:
+  existingSecret: argus-truenas
+  caBundle:
+    existingConfigMap: device-ca
 checks:
   pbs:
     enabled: true
     url: https://192.0.2.63:8007
     fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  truenas:
+    enabled: true
+    url: https://192.0.2.60
+    serverName: truenas.example.com
+    username: argus
   doh:
     enabled: true
     url: https://dns.example.com/dns-query

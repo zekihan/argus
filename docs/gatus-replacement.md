@@ -639,7 +639,7 @@ hour, since expiry is days away.
 | `hosts` | hosts (SSH probe) | 5 min | 15 min | 10 min | 40 / 20 min |
 | `cluster` | nodes, Postgres, External Secrets, Argo CD | collection | 10 min | 5 min | 20 / 10 min |
 | `certificates` | certificates, PKI | collection | 1 h | 10 min | 20 / 10 min |
-| `backups` | pgBackRest, Longhorn volumes and system backup, PBS | collection | 30 min | first success | 30 min / first success |
+| `backups` | pgBackRest, Longhorn volumes and system backup, PBS, TrueNAS tasks | collection | 30 min | first success | 30 min / first success |
 | `backups`, `robustness` | Longhorn faulted or degraded volumes | collection | status page only (`notify: none`); vmalert pages for every volume | – | 30 min (vmalert 5–10 min) |
 | `cronjobs` | CronJobs | collection | 5 min | first success | 5 min / first success |
 | `quick` | PVC usage, t3-mesh relays | 1 min | 1 min | first success | 1 min / first success |

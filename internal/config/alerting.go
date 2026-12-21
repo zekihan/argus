@@ -443,6 +443,7 @@ var defaultCheckPolicies = map[string]string{
 	"pbs":              policyBackups,
 	checkUpstreams:     policyUpstream,
 	checkCT:            policyCT,
+	checkTrueNAS:       policyBackups,
 }
 
 func (c EnabledCheck) Alerts() AlertSettings {
@@ -462,7 +463,7 @@ func (c EnabledCheck) Alerts() AlertSettings {
 
 func (c EnabledCheck) UsesKubernetes() bool {
 	return c.Name != policyHosts && c.Name != "doh" && c.Name != "pbs" &&
-		c.Name != checkUpstreams && c.Name != checkCT
+		c.Name != checkUpstreams && c.Name != checkCT && c.Name != checkTrueNAS
 }
 
 const (
