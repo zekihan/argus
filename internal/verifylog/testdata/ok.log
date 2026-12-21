@@ -1,0 +1,75 @@
+-------------------PROCESS START-------------------
+2026-12-21 22:58:07.535 P00   INFO: verify command begin 2.59.3: --exec-id=1-6e5c5317 --io-timeout=120 --log-level-console=info --log-level-file=info --log-path=/verify --process-max=2 --repo=2 --stanza=db --verbose
+2026-12-21 22:58:56.096 P00   INFO: stanza: db
+                                    status: ok
+                                      archiveId: 18-1, total WAL checked: 845, total valid WAL: 845
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261207-170658F, status: valid, total files checked: 1404, total valid files: 1404
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261207-170658F_20261207-225002I, status: valid, total files checked: 1404, total valid files: 1404
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F, status: valid, total files checked: 1405, total valid files: 1405
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261213-105004I, status: valid, total files checked: 1405, total valid files: 1405
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261213-165002I, status: valid, total files checked: 1405, total valid files: 1405
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261213-225002I, status: valid, total files checked: 1405, total valid files: 1405
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261215-045003D, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261215-105004I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261215-165002I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261215-225004I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261216-045002D, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261216-105002I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261216-165002I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261216-225002I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261217-045002D, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261217-105002I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261217-165003I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261217-225003I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261218-045002D, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261218-105005I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261218-165003I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261218-225003I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261219-045003D, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261219-105003I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261219-165006I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261213-045003F_20261219-225006I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261220-105008I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261220-165004I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261220-225004I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261221-045004D, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261221-105004I, status: valid, total files checked: 1406, total valid files: 1406
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261221-165005I, status: valid, total files checked: 1421, total valid files: 1421
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+                                      backup: 20261220-045006F_20261221-225005I, status: valid, total files checked: 1421, total valid files: 1421
+                                        missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+2026-12-21 22:58:56.097 P00   INFO: verify command end: completed successfully (48567ms)
