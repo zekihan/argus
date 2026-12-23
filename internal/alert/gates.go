@@ -10,6 +10,7 @@ import (
 
 const (
 	gateHistory    = 10
+	flapRecoveries = 3
 	gateMetaPrefix = "alert.gate."
 )
 
@@ -67,7 +68,9 @@ func (g *gate) record(healthy bool) {
 	g.state.History = append(g.state.History, healthy)
 }
 
-func (g *gate) recoveredTwice() bool {
+// flapping needs a gate that fails about one sample in three. Two isolated slow
+// samples in ten minutes neither fire on their own item nor hide a dependent.
+func (g *gate) flapping() bool {
 	var count int
 	history := g.state.History
 	for index := 1; index < len(history); index++ {
@@ -75,7 +78,7 @@ func (g *gate) recoveredTwice() bool {
 			count++
 		}
 	}
-	return count >= 2
+	return count >= flapRecoveries
 }
 
 func (g *gate) stable() bool {
@@ -229,7 +232,7 @@ func (e *Engine) flap(ctx context.Context, name string, at time.Time) {
 	}
 	c := e.subjectCollection(key)
 	if g.flap == nil {
-		if !g.recoveredTwice() || e.gateHasIncident(g) || !c.enabled() {
+		if !g.flapping() || e.gateHasIncident(g) || !c.enabled() {
 			return
 		}
 		s := c.subject(key.Item)

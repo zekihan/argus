@@ -273,7 +273,7 @@ func TestFlappingGateAndDependentCap(t *testing.T) {
 			s.sample(testCheck, testDim)
 		}
 		switch minute {
-		case 4:
+		case 7:
 			m := s.expect(kindFiring)
 			if m.i.Collection != testGate || m.i.Reason != flappingReason || m.blocked != 1 {
 				t.Fatal(m.i, m.blocked)
@@ -298,6 +298,20 @@ func TestFlappingGateAndDependentCap(t *testing.T) {
 		} else if s.expect(kindResolved).i.Collection != testGate {
 			t.Fatal("flapping gate did not resolve")
 		}
+	}
+}
+
+func TestIsolatedGateFailuresDoNotFlap(t *testing.T) {
+	s := gatedScenario(t)
+	for minute := range 20 {
+		s.at(minute)
+		if minute%5 == 1 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		s.sample(testCheck)
+		s.empty()
 	}
 }
 
@@ -672,7 +686,7 @@ func TestGateIgnoresSilentDimensionsAndMutedItems(t *testing.T) {
 
 func TestStaleGatesRecordFlappingTransitions(t *testing.T) {
 	s := gatedScenario(t)
-	for _, minute := range []int{0, 5, 10} {
+	for _, minute := range []int{0, 5, 10, 15} {
 		s.at(minute)
 		if minute > 0 {
 			s.tick()
