@@ -21,6 +21,7 @@ import (
 
 	"github.com/zekihan/argus/internal/checks"
 	"github.com/zekihan/argus/internal/config"
+	"github.com/zekihan/argus/internal/journey"
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/result"
 	"github.com/zekihan/argus/internal/runner"
@@ -35,6 +36,7 @@ import (
 var version = "dev"
 
 const usage = `Usage:
+  argus journeys
   argus serve -config FILE [-check-config]
   argus once -check NAME [-config FILE] [-api-url URL] [-snapshot FILE] [-state FILE]
   argus state validate -file FILE
@@ -71,6 +73,11 @@ func run(args []string, stdout io.Writer, logger *slog.Logger) error {
 		return flag.ErrHelp
 	}
 	switch args[0] {
+	case "journeys":
+		if len(args) != 1 {
+			return flag.ErrHelp
+		}
+		return journey.Serve()
 	case "serve":
 		return serve(args[1:], stdout, logger)
 	case "once":

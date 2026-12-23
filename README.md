@@ -114,3 +114,22 @@ the `cronjobs` check.
 ## License
 
 GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+### Authenticated journeys
+
+Run `argus journeys` in a separate pod without a service account token. Only
+the Argus scheduler should reach port 8082. Each GET performs one attempt and
+returns 204 for verified content or 502 for failure. A concurrent request for
+the same check gets 429. The process records the check name, start time and
+outcome, never upstream bodies or errors. Schedule the checks as ordinary HTTP
+probes with a 45-second deadline, an hourly interval and the service policy.
+Use `/ready` only for pod readiness.
+
+The fixed targets and file names are in `internal/journey`. Project only the
+dedicated test credentials into `/etc/journeys`. The Home Assistant request
+alone also uses the Argus client certificate in `/etc/identity`. Replacing a
+mounted Secret takes effect on the next check. Forgejo uses go-git to clone a
+private repository into memory and read the committed fixture. Vaultwarden
+supports personal secure notes with the PBKDF2 profile and authenticated
+type 2 fields, including wrapped item keys. The server receives the test
+account's API credentials. Its master password stays in the worker.
