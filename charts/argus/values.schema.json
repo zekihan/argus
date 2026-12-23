@@ -140,6 +140,11 @@
           "maxLength": 1024,
           "pattern": "^https?://[^/@?#\\s]+([/?#].*)?$"
         },
+        "runbookURL": {
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^https?://[^/@?#\\s]+([/?][^#\\s]*)?$"
+        },
         "telegram": {
           "type": "object",
           "additionalProperties": false,

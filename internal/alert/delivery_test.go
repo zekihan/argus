@@ -445,6 +445,7 @@ func TestWANOutageCollapseKeepsBatchHeader(t *testing.T) {
 	spec.Unit = config.UnitItem
 	s := newScenario(t, spec)
 	s.cfg.Source, s.cfg.StatusURL = "cluster-1", "https://status.example"
+	s.cfg.RunbookURL = "https://docs.example/runbook"
 	s.persist()
 	bot := newFakeBot(t)
 	bot.enqueue(botReply{status: http.StatusServiceUnavailable})
@@ -461,6 +462,7 @@ func TestWANOutageCollapseKeepsBatchHeader(t *testing.T) {
 	parts := s.storedOutbox()
 	if len(parts) != 1 || !strings.Contains(parts[0].Text, "FIRING 1 · RESOLVED 1 · cluster-1") ||
 		!strings.Contains(parts[0].Text, "check/a: down") ||
+		strings.Count(parts[0].Text, "Next step: https://docs.example/runbook#check") != 1 ||
 		!strings.Contains(parts[0].Text, s.cfg.StatusURL) {
 		t.Fatal(parts)
 	}

@@ -52,6 +52,7 @@ networkPolicy:
 | `store.persistence.annotations`, `labels` | extra metadata for the generated PVC |
 | `alerting.mode`, `alerting.modes` | alerting is disabled by default; set `off`, `shadow` or `on` globally or override by scope glob |
 | `alerting.source`, `alerting.statusURL` | source label and status page link for notifications |
+| `alerting.runbookURL` | page linked from every firing notification, with the collection as its fragment (`probes/core` is `#probes-core`) |
 | `alerting.weeklyTest`, `alerting.groupWaitSeconds` | weekly test at Monday 06:00 UTC and a 30-second group wait by default |
 | `alerting.policies`, `alerting.maintenance`, `alerting.mute` | tune built-in policies and their dimensions, schedule UTC maintenance, or mute item globs through an RFC3339 timestamp; `maintenance: []` disables the default Sunday window |
 | `alerting.telegram.existingSecret`, `botTokenKey`, `chatIDKey` | optional Secret with credentials; keys default to `token` and `chat_id` |

@@ -47,6 +47,7 @@ type Alerting struct {
 	Modes            map[string]string         `json:"modes,omitempty"`
 	Source           string                    `json:"source,omitempty"`
 	StatusURL        string                    `json:"statusURL,omitempty"`
+	RunbookURL       string                    `json:"runbookURL,omitempty"`
 	Telegram         *Telegram                 `json:"telegram,omitempty"`
 	WeeklyTest       WeeklyTest                `json:"weeklyTest,omitzero"`
 	GroupWaitSeconds *int                      `json:"groupWaitSeconds,omitempty"`
@@ -338,6 +339,12 @@ func (a *Alerting) validateMessages() error {
 	}
 	if a.StatusURL != "" && !validStatusURL(a.StatusURL) {
 		return errors.New("alerting.statusURL must be an HTTP or HTTPS URL without credentials")
+	}
+	if a.RunbookURL != "" &&
+		(!validStatusURL(a.RunbookURL) || strings.Contains(a.RunbookURL, "#")) {
+		return errors.New(
+			"alerting.runbookURL must be an HTTP or HTTPS URL without credentials or a fragment",
+		)
 	}
 	if _, ok := Weekday(orDefaultString(a.WeeklyTest.Weekday, "mon")); !ok {
 		return errors.New("alerting.weeklyTest.weekday must be a three-letter weekday")

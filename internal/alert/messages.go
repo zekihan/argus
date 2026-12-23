@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/zekihan/argus/internal/config"
@@ -206,9 +207,24 @@ func (e *Engine) messageBatch(messages []message, now time.Time) telegram.Batch 
 			)
 		default:
 			batch.Firing = append(batch.Firing, m.firing())
+			if url := e.runbook(
+				m.i.Collection,
+			); url != "" &&
+				!slices.Contains(batch.Runbooks, url) {
+				batch.Runbooks = append(batch.Runbooks, url)
+			}
 		}
 	}
 	return batch
+}
+
+// runbook links the section named after the collection route, with dashes for
+// slashes: probes/core is #probes-core.
+func (e *Engine) runbook(collection string) string {
+	if e.cfg.RunbookURL == "" {
+		return ""
+	}
+	return e.cfg.RunbookURL + "#" + strings.ReplaceAll(collection, "/", "-")
 }
 
 func (m message) firing() telegram.FiringIncident {

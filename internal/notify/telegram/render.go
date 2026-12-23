@@ -92,6 +92,8 @@ type Batch struct {
 	Firing    []FiringIncident
 	Resolved  []ResolvedIncident
 	Collapsed []CollapsedIncident
+	// Runbooks holds the next-step link of each firing collection.
+	Runbooks []string
 }
 
 type FiringIncident struct {
@@ -162,6 +164,9 @@ func (batch Batch) Lines() []Line {
 				clock(incident.From), clock(incident.To), compact(incident.To.Sub(incident.From))),
 			IncidentIDs: []int64{incident.ID},
 		})
+	}
+	for _, url := range batch.Runbooks {
+		lines = append(lines, Line{Text: "Next step: " + url})
 	}
 	if batch.StatusURL != "" {
 		lines = append(lines, Line{Text: batch.StatusURL})

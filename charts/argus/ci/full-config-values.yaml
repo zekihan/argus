@@ -67,6 +67,7 @@
     },
     "source": "example-cluster",
     "statusURL": "https://status.example.com/",
+    "runbookURL": "https://docs.example.com/runbook",
     "telegram": {
       "existingSecret": "argus",
       "botTokenKey": "telegram_bot_token",

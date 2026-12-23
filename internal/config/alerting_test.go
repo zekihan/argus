@@ -60,6 +60,8 @@ func TestRejectInvalidAlerting(t *testing.T) {
 		`"policies":{"fast":{"minFailures":0}}`,
 		`"policies":{"fast":{"dimensions":{"api":{"minFailures":-1}}}}`,
 		`"policies":{"fast":{"dimensions":{"api":{"unexpected":1}}}}`,
+		`"runbookURL":"ftp://docs.example/runbook"`,
+		`"runbookURL":"https://docs.example/runbook#section"`,
 		`"weeklyTest":{"time":"6:00"}`,
 		`"weeklyTest":{"weekday":"monday"}`,
 		`"maintenance":[{"name":"bad","weekdays":["sun"],"start":"24:00","minutes":10}]`,

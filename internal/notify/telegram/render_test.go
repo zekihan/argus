@@ -94,16 +94,19 @@ func TestRenderBatch(t *testing.T) {
 			},
 		},
 		Resolved: []ResolvedIncident{{ID: 7, Subject: "hosts", Elapsed: 41 * time.Minute}},
+		Runbooks: []string{"https://docs.example/runbook#ingress"},
 	}
 	want := `FIRING 2 · RESOLVED 1 · cluster-1
 ingress/cloudflare: status: unexpected_status(502), since 12:03 UTC (6m), 14 dependents suppressed
 pgbackrest: freshness: immich/repo2, paperless-ngx/repo2, since 11:52 (17m)
 resolved: hosts after 41m
+Next step: https://docs.example/runbook#ingress
 https://status.noqer.com/`
 	assertParts(t, Render(batch), []Part{{Text: want, IncidentIDs: []int64{5, 6, 7}}})
 
 	batch.Firing = nil
 	batch.Resolved = nil
+	batch.Runbooks = nil
 	batch.StatusURL = ""
 	batch.Collapsed = []CollapsedIncident{
 		{ID: 8, Subject: "internet", From: at.Add(-6 * time.Minute), To: at.Add(32 * time.Minute)},
