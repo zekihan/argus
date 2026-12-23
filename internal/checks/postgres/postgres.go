@@ -16,7 +16,7 @@ import (
 
 const Route = "postgres"
 
-var dimensions = []string{"instances", "proxy", "conditions", "scheduled_backups"}
+var dimensions = []string{"available", "instances", "proxy", "conditions", "scheduled_backups"}
 
 type replicas struct {
 	Replicas *int `json:"replicas"`
@@ -115,6 +115,7 @@ func (c *Check) Evaluate(clusters []Cluster, now time.Time) result.Collection {
 				Target: e.Key(),
 				Values: map[string]any{},
 				Results: map[string]string{
+					"available":         result.Reason("missing"),
 					"instances":         result.Reason("missing"),
 					"proxy":             result.NA,
 					"conditions":        result.NA,
@@ -139,6 +140,24 @@ func desired(r *int) int {
 		return 1
 	}
 	return *r
+}
+
+// availableResult separates an outage from lost redundancy: it fails only when
+// no instance, or no PgBouncer in front of them, is ready.
+func availableResult(cluster Cluster) string {
+	var ready int
+	for _, s := range cluster.Status.Instances {
+		ready += s.ReadyReplicas
+	}
+	if ready == 0 {
+		return result.Reason("no_ready_instance")
+	}
+	proxy := cluster.Spec.Proxy
+	if proxy != nil && proxy.PGBouncer != nil && desired(proxy.PGBouncer.Replicas) > 0 &&
+		cluster.Status.Proxy.PGBouncer.ReadyReplicas == 0 {
+		return result.Reason("no_ready_proxy")
+	}
+	return result.OK
 }
 
 // instancesResult evaluates the instances dimension.
@@ -199,9 +218,10 @@ func evaluate(key string, cluster Cluster, now time.Time) result.Item {
 	status := cluster.Status
 	// Instances: every instance set ready and updated against its desired replicas.
 	if cluster.Spec.Shutdown != nil && *cluster.Spec.Shutdown {
-		results["instances"], results["proxy"] = result.NA, result.NA
+		results["available"], results["instances"], results["proxy"] = result.NA, result.NA, result.NA
 		values["shutdown"] = true
 	} else {
+		results["available"] = availableResult(cluster)
 		results["instances"] = instancesResult(cluster, values)
 		results["proxy"] = proxyResult(cluster, values)
 	}

@@ -42,6 +42,10 @@ func assertDimensionOverrides(t *testing.T, a *Alerting) {
 	if p := policies[policyBackups].ForDimension("robustness"); p.Notify != NotifyNone {
 		t.Fatal(p)
 	}
+	if p := policies[policyCluster]; p.ForDimension("available").After != 3*time.Minute ||
+		p.ForDimension("instances").After != 10*time.Minute {
+		t.Fatal(p)
+	}
 	if p := policies["upstream"].ForDimension("stale"); p.Notify != NotifyQuiet ||
 		p.After != time.Minute || p.MinFailures != 2 || p.Reminder != 7*24*time.Hour {
 		t.Fatal(p)

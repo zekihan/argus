@@ -62,6 +62,13 @@ func TestInstancesProxyConditionsAndBackups(t *testing.T) {
 	if _, r := run(t, c); r["instances"] != "not_ready(postgres)" {
 		t.Fatal(r)
 	}
+	if _, r := run(t, c); r["available"] != "ok" {
+		t.Fatal(r)
+	}
+	c.Status.Instances[0].ReadyReplicas = 0
+	if _, r := run(t, c); r["available"] != "no_ready_instance" {
+		t.Fatal(r)
+	}
 	c = decode(t, clusterJSON)
 	c.Status.Instances[0].UpdatedReplicas = 1
 	if _, r := run(t, c); r["instances"] != "not_ready(postgres)" {
@@ -74,7 +81,8 @@ func TestInstancesProxyConditionsAndBackups(t *testing.T) {
 	}
 	c = decode(t, clusterJSON)
 	c.Status.Proxy.PGBouncer.ReadyReplicas = 0
-	if _, r := run(t, c); r["proxy"] != "not_ready(ready 0, desired 2)" {
+	if _, r := run(t, c); r["proxy"] != "not_ready(ready 0, desired 2)" ||
+		r["available"] != "no_ready_proxy" {
 		t.Fatal(r)
 	}
 	c = decode(t, clusterJSON)

@@ -464,8 +464,8 @@ with a reason. Argus needs no HTTPRoute RBAC for it. Of today's 11 uncovered hos
   one sample in three would keep resetting its dependents' windows, yet never fail long enough to
   page itself. The `apiserver` gate, which reflects the last API request, is the likeliest case
   under etcd slowness.
-  - **Flapping gate:** a gate with at least two failing-to-healthy transitions in its last 10
-    samples, and no open incident of its own, fires its incident at once with reason `flapping`.
+  - **Flapping gate:** a gate with at least three failing-to-healthy transitions in its last 10
+    samples (two until 0.15.0, when two isolated slow samples paged 26 times in 23 days), and no open incident of its own, fires its incident at once with reason `flapping`.
     It resolves after 10 consecutive healthy samples. Counting transitions, not failures, keeps an
     ordinary outage that already paged from firing a second time. The `apiserver` gate gets real
     samples for this: the existing API probe (`ProbeEvery`) records one per probe interval.
@@ -638,6 +638,7 @@ hour, since expiry is days away.
 | `access` | access-control negative checks | 5 min | 10 min | 5 min | 20 / 10 min |
 | `hosts` | hosts (SSH probe) | 5 min | 15 min | 10 min | 40 / 20 min |
 | `cluster` | nodes, Postgres, External Secrets, Argo CD | collection | 10 min | 5 min | 20 / 10 min |
+| `cluster`, `available` | a PostgresCluster with no ready instance or PgBouncer | collection | 3 min | 5 min | none |
 | `certificates` | certificates, PKI | collection | 1 h | 10 min | 20 / 10 min |
 | `backups` | pgBackRest, Longhorn volumes and system backup, PBS, TrueNAS tasks | collection | 30 min | first success | 30 min / first success |
 | `backups`, `robustness` | Longhorn faulted or degraded volumes | collection | status page only (`notify: none`); vmalert pages for every volume | – | 30 min (vmalert 5–10 min) |

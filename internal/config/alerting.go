@@ -159,6 +159,10 @@ func policy(after, resolve time.Duration) Policy {
 func builtinPolicies() map[string]Policy {
 	backups := policy(30*time.Minute, 0)
 	backups.Dimensions = map[string]DimensionOverride{"robustness": {Notify: NotifyNone}}
+	// Losing one replica waits for the usual reschedule; a database nobody can
+	// reach pages as fast as a failed ingress gate.
+	cluster := policy(10*time.Minute, 5*time.Minute)
+	cluster.Dimensions = map[string]DimensionOverride{"available": {AfterSeconds: new(3 * 60)}}
 	upstream := policy(0, 0)
 	upstream.Failure.MinFailures = 1
 	upstream.Dimensions = map[string]DimensionOverride{
@@ -179,7 +183,7 @@ func builtinPolicies() map[string]Policy {
 		"service":          policy(5*time.Minute, 3*time.Minute),
 		policyAccess:       policy(10*time.Minute, 5*time.Minute),
 		policyHosts:        policy(15*time.Minute, 10*time.Minute),
-		policyCluster:      policy(10*time.Minute, 5*time.Minute),
+		policyCluster:      cluster,
 		policyCertificates: policy(time.Hour, 10*time.Minute),
 		policyBackups:      backups,
 		"cronjobs":         policy(5*time.Minute, 0),
