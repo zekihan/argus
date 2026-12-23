@@ -139,6 +139,42 @@ func TestRunnerKeepsSamplingAfterStoreWriteFailure(t *testing.T) {
 	assertHistory(t, db, store.ItemKey{Collection: "things", Item: "ns/discovered"})
 }
 
+func TestSamplesOutlastAnotherWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "argus.db")
+	db := runnerStore(t, path)
+	defer closeRunnerStore(t, db)
+	external, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer external.Close()
+	external.SetMaxOpenConns(1)
+	if _, err := external.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	release := time.AfterFunc(storeBackoff/2, func() {
+		_, _ = external.ExecContext(ctx, `ROLLBACK`)
+	})
+	defer release.Stop()
+	r := New(slog.New(slog.DiscardHandler), "test", nil, time.Minute)
+	r.SetStore(db)
+	now := time.Now()
+	r.persistSamples(t.Context(), store.Batch{Producer: "slow-check", Samples: []store.Sample{
+		{
+			Collection: "things",
+			Item:       "a",
+			StartedAt:  now,
+			EndedAt:    now,
+			Healthy:    true,
+			ValidFor:   time.Minute,
+		},
+	}})
+	if health := db.Health(); health.LastWrite != result.OK {
+		t.Fatal(health)
+	}
+}
+
 func assertHistory(t *testing.T, db *store.Store, key store.ItemKey) {
 	t.Helper()
 	history, err := db.History(t.Context(), key, nil, 10)

@@ -15,6 +15,8 @@ import (
 
 const (
 	storeTimeout    = 5 * time.Second
+	storeAttempts   = 3
+	storeBackoff    = 500 * time.Millisecond
 	retireRetry     = 10 * time.Second
 	collectionOwner = "runner"
 )
@@ -66,15 +68,31 @@ func (r *Runner) record(
 	}
 }
 
+// persistSamples retries, because the timeout includes the wait behind other
+// writers. After a restart every check writes at once, and a batch dropped then
+// kept the store unhealthy until that check ran again, up to 15 minutes later.
 func (r *Runner) persistSamples(ctx context.Context, batch store.Batch) {
+	for attempt := range storeAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(storeBackoff):
+			}
+		}
+		if err := r.recordSamples(ctx, batch); err == nil || ctx.Err() != nil {
+			return
+		}
+	}
+	r.logger.ErrorContext(ctx, "Store write failed",
+		slog.String("check", batch.Producer),
+		slog.String("code", store.Unpersisted),
+	)
+}
+
+func (r *Runner) recordSamples(ctx context.Context, batch store.Batch) error {
 	writeCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	if err := r.store.Record(writeCtx, batch); err != nil && ctx.Err() == nil {
-		r.logger.ErrorContext(ctx, "Store write failed",
-			slog.String("check", batch.Producer),
-			slog.String("code", store.Unpersisted),
-		)
-	}
+	return r.store.Record(writeCtx, batch)
 }
 
 func appendSamples(
