@@ -87,8 +87,8 @@ github.com/valyala/histogram v1.2.0 h1:wyYGAZZt3CpwUiIb9AU/Zbllg1llXyrtApRS815OL
 github.com/valyala/histogram v1.2.0/go.mod h1:Hb4kBwb4UxsaNbbbh+RRz8ZR6pdodR57tzWUS3BUzXY=
 github.com/xanzy/ssh-agent v0.3.3 h1:+/15pJfg/RsTxqYcX6fHqOXZwwMP+2VyYWJeWM2qQFM=
 github.com/xanzy/ssh-agent v0.3.3/go.mod h1:6dzNDKs0J9rVPHPhaGCukekBHKqfl+L3KghI1Bc68Uw=
-github.com/zekihan/go-commons v1.5.0 h1:V/nw2AJk9RsFhQISHK26r+G1oK1yvEQGT/2dLIFxKlo=
-github.com/zekihan/go-commons v1.5.0/go.mod h1:fKfarE2gYud4rlWCE/pZhWQ8CfKmZxamjKDzmByK2oQ=
+github.com/zekihan/go-commons v1.6.1 h1:cpXZn8XH4sjelAjImtKLrgPLmv+hEqIowMM8i4rYFW4=
+github.com/zekihan/go-commons v1.6.1/go.mod h1:fKfarE2gYud4rlWCE/pZhWQ8CfKmZxamjKDzmByK2oQ=
 golang.org/x/crypto v0.0.0-20220622213112-05595931fe9d/go.mod h1:IxCIyHEi3zRg3s0A5j5BB6A9Jmi73HwBIUl50j+osU4=
 golang.org/x/crypto v0.62.0 h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=
 golang.org/x/crypto v0.62.0/go.mod h1:qywgRrkk8CUzHAezvsBJWGQjrBXHTAgebh8POubonFg=
