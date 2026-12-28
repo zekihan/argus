@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/go-git/go-git/v5 v5.19.5
-	github.com/zekihan/go-commons v1.4.2
+	github.com/zekihan/go-commons v1.5.0
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 )
@@ -13,7 +13,7 @@ require (
 	dario.cat/mergo v1.0.0 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/ProtonMail/go-crypto v1.1.6 // indirect
-	github.com/VictoriaMetrics/metrics v1.45.0 // indirect
+	github.com/VictoriaMetrics/metrics v1.45.1 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/cyphar/filepath-securejoin v0.6.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
