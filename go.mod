@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/go-git/go-git/v5 v5.19.5
-	github.com/zekihan/go-commons v1.6.1
+	github.com/zekihan/go-commons v1.7.0
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 )
