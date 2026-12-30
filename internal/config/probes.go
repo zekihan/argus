@@ -174,13 +174,19 @@ func (p *Probes) load() error {
 	return nil
 }
 
+const defaultUserAgent = "Argus"
+
+func validUserAgent(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= 256 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
 func (p *Probes) defaultSettings() error {
 	if p.MaxConcurrentProbes < 0 || p.MaxConcurrentProbes > 256 {
 		return errors.New("maxConcurrentProbes must be between 1 and 256 when set")
 	}
-	p.UserAgent = orDefaultString(p.UserAgent, "Argus")
-	if strings.TrimSpace(p.UserAgent) == "" || len(p.UserAgent) > 256 ||
-		strings.ContainsFunc(p.UserAgent, func(r rune) bool { return r < ' ' || r > '~' }) {
+	p.UserAgent = orDefaultString(p.UserAgent, defaultUserAgent)
+	if !validUserAgent(p.UserAgent) {
 		return errors.New("invalid probe userAgent")
 	}
 	if p.Resolvers.Public == nil {

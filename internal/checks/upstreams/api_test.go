@@ -201,8 +201,116 @@ func TestGitHubStopsBatchingWhenBudgetExhausted(t *testing.T) {
 		}
 		fmt.Fprint(w, "}}")
 	})
-	_, err := ch.Collect(t.Context(), func() time.Time { return sampleTime })
-	if err == nil || runner.Code(err) != rateLimited || calls.Load() != 1 {
-		t.Fatalf("requests=%d, err=%v", calls.Load(), err)
+	c := collect(t, ch)
+	requireResult(t, c, "org/repo-24", "source", result.OK)
+	requireResult(t, c, "org/repo-25", "source", rateLimited)
+	if calls.Load() != 1 {
+		t.Fatalf("got %d requests after the budget ran out, want 1", calls.Load())
+	}
+}
+
+func TestOneSourceFailureLeavesTheOthersChecked(t *testing.T) {
+	entries := []config.UpstreamEntry{
+		{Repository: "org/repo"},
+		{Repository: "forgejo/repo", Host: "codeberg.org"},
+		{Repository: "forgejo/other", Host: "codeberg.org"},
+	}
+	for _, tc := range []struct {
+		name, host, code string
+		status           int
+		failed, healthy  []string
+	}{
+		{"codeberg refuses", "codeberg.org", apiError, http.StatusForbidden, []string{"forgejo/repo", "forgejo/other"}, []string{"org/repo"}},
+		{"codeberg limits", "codeberg.org", rateLimited, http.StatusTooManyRequests, []string{"forgejo/repo", "forgejo/other"}, []string{"org/repo"}},
+		{"github down", githubAPI, apiError, http.StatusBadGateway, []string{"org/repo"}, []string{"forgejo/repo", "forgejo/other"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var down atomic.Bool
+			var refused atomic.Int32
+			ch := fixture(t, entries, func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case down.Load() && req.Host == tc.host:
+					refused.Add(1)
+					http.Error(w, fixtureToken, tc.status)
+				case req.Host == githubAPI:
+					fmt.Fprint(
+						w,
+						`{"data":{"repo0":{"nameWithOwner":"org/repo","isArchived":true}}}`,
+					)
+				case req.URL.Path == forgejoRepoPath+"forgejo/repo":
+					fmt.Fprint(w, `{"archived":true,"full_name":"forgejo/repo"}`)
+				default:
+					fmt.Fprint(w, `{"archived":true,"full_name":"forgejo/other"}`)
+				}
+			})
+			requireResult(t, collect(t, ch), tc.failed[0], "source", result.OK)
+
+			down.Store(true)
+			c := collect(t, ch)
+			for _, target := range tc.failed {
+				requireResult(t, c, target, "source", tc.code)
+				requireResult(t, c, target, "archived", "archived")
+			}
+			for _, target := range tc.healthy {
+				requireResult(t, c, target, "source", result.OK)
+			}
+			if tc.code == rateLimited && refused.Load() != 1 {
+				t.Fatalf("%d requests to a rate-limited host, want 1", refused.Load())
+			}
+			requireNextPoll(t, ch, 10*time.Minute)
+			down.Store(false)
+			requireResult(t, collect(t, ch), tc.failed[0], "source", result.OK)
+			requireNextPoll(t, ch, 6*time.Hour)
+		})
+	}
+}
+
+func requireNextPoll(t *testing.T, ch *Check, want time.Duration) {
+	t.Helper()
+	if got := ch.NextPollDelay(6*time.Hour, sampleTime, nil); got != want {
+		t.Fatalf("next poll in %s, want %s", got, want)
+	}
+}
+
+func TestGitHubProblemIsLimitedToItsRepositoryOrBatch(t *testing.T) {
+	entries := make([]config.UpstreamEntry, githubBatchSize+2)
+	for i := range entries {
+		entries[i].Repository = "org/repo-" + strconv.Itoa(i)
+	}
+	var calls atomic.Int32
+	ch := fixture(t, entries, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(
+			w,
+			`{"data":{"repo0":null,"repo1":{"nameWithOwner":"org/repo-26","isArchived":true}},`+
+				`"errors":[{"type":"FORBIDDEN","message":"`+fixtureToken+`","path":["repo0"]}]}`,
+		)
+	})
+	c := collect(t, ch)
+	requireResult(t, c, "org/repo-0", "source", apiError)
+	requireResult(t, c, "org/repo-0", "archived", result.NA)
+	requireResult(t, c, "org/repo-25", "source", apiError)
+	requireResult(t, c, "org/repo-26", "source", result.OK)
+	requireResult(t, c, "org/repo-26", "archived", "archived")
+}
+
+func TestRequestsSendTheConfiguredUserAgent(t *testing.T) {
+	entries := []config.UpstreamEntry{
+		{Repository: "org/repo"}, {Repository: "forgejo/repo", Host: "codeberg.org"},
+	}
+	var agents []string
+	ch := fixture(t, entries, func(w http.ResponseWriter, req *http.Request) {
+		agents = append(agents, req.UserAgent())
+		w.WriteHeader(http.StatusForbidden)
+	})
+	ch.userAgent = "Argus (+mailto:ops@example.com)"
+	if _, err := ch.Collect(t.Context(), func() time.Time { return sampleTime }); err == nil {
+		t.Fatal("a pass that read nothing must fail")
+	}
+	if len(agents) != 2 || agents[0] != ch.userAgent || agents[1] != ch.userAgent {
+		t.Fatalf("user agents = %q", agents)
 	}
 }

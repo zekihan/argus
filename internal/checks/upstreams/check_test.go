@@ -144,7 +144,7 @@ func TestGitHubDimensionsAndPrivateEntries(t *testing.T) {
 
 func checkGitHubItems(t *testing.T, c result.Collection, count int) {
 	t.Helper()
-	if !slices.Equal(c.Dimensions, []string{"archived", "found", "renamed", "stale"}) ||
+	if !slices.Equal(c.Dimensions, []string{"archived", "found", "renamed", "source", "stale"}) ||
 		len(c.Items) != count {
 		t.Fatalf("unexpected collection: %+v", c)
 	}

@@ -22,6 +22,29 @@ type forgejoReply struct {
 	found, redirected bool
 }
 
+// forgejoEntries skips the rest of a host once the host itself is unavailable,
+// so a dead forge costs one request timeout instead of one per repository.
+func (c *Check) forgejoEntries(ctx context.Context, entries []config.UpstreamEntry, p *pass) {
+	down := make(map[string]error)
+	for _, entry := range entries {
+		host := strings.ToLower(entry.Host)
+		if err := down[host]; err != nil {
+			p.failures[entry.Repository] = err
+			continue
+		}
+		repo, err := c.forgejo(ctx, entry)
+		if err == nil {
+			p.read[entry.Repository] = repo
+			continue
+		}
+		p.failures[entry.Repository] = err
+		switch runner.Code(err) {
+		case apiUnreachable, rateLimited, runner.Code(context.DeadlineExceeded):
+			down[host] = err
+		}
+	}
+}
+
 func (c *Check) forgejo(ctx context.Context, entry config.UpstreamEntry) (repository, error) {
 	api := "https://" + strings.ToLower(entry.Host) + forgejoRepoPath
 	var metadata forgejoRepository

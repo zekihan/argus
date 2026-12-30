@@ -56,22 +56,22 @@ func (p githubProblem) throttled(headers http.Header) bool {
 }
 
 func (c *Check) github(
-	ctx context.Context, clock func() time.Time, entries []config.UpstreamEntry,
-	repositories map[string]repository,
-) error {
+	ctx context.Context, clock func() time.Time, entries []config.UpstreamEntry, p *pass,
+) {
 	token := readToken(c.tokenFile)
 	if token == "" {
-		return runner.Fail("github_token_unavailable")
+		p.fail(entries, runner.Fail("github_token_unavailable"))
+		return
 	}
 	for batch := range slices.Chunk(entries, githubBatchSize) {
 		if clock().Before(c.githubBlockedUntil) {
-			return runner.Fail(rateLimited)
+			p.fail(batch, runner.Fail(rateLimited))
+			continue
 		}
-		if err := c.githubBatch(ctx, clock, batch, token, repositories); err != nil {
-			return err
+		if err := c.githubBatch(ctx, clock, batch, token, p); err != nil {
+			p.fail(batch, err)
 		}
 	}
-	return nil
 }
 
 func readToken(path string) string {
@@ -117,7 +117,7 @@ func githubQuery(entries []config.UpstreamEntry) string {
 
 func (c *Check) githubBatch(
 	ctx context.Context, clock func() time.Time, batch []config.UpstreamEntry, token string,
-	repositories map[string]repository,
+	p *pass,
 ) error {
 	body, err := json.Marshal(map[string]string{"query": githubQuery(batch)})
 	if err != nil {
@@ -150,53 +150,68 @@ func (c *Check) githubBatch(
 	if err := decodeResponse(resp.Body, &reply); err != nil {
 		return err
 	}
-	return c.acceptGitHubBatch(resp.Header, now, batch, reply, repositories)
+	return c.acceptGitHubBatch(resp.Header, now, batch, reply, p)
 }
 
+// acceptGitHubBatch fails the batch only for problems GitHub does not attribute
+// to one of its repositories.
 func (c *Check) acceptGitHubBatch(
-	headers http.Header, now time.Time, batch []config.UpstreamEntry,
-	reply githubResponse, repositories map[string]repository,
+	headers http.Header, now time.Time, batch []config.UpstreamEntry, reply githubResponse, p *pass,
 ) error {
-	missing := make(map[string]bool, len(reply.Errors))
+	problems := make(map[string]githubProblem, len(reply.Errors))
 	for _, problem := range reply.Errors {
 		if problem.throttled(headers) {
 			c.rememberGitHubLimit(headers, now, true)
 			return runner.Fail(rateLimited)
 		}
 		var alias string
-		if problem.Type != "NOT_FOUND" || len(problem.Path) != 1 ||
-			json.Unmarshal(problem.Path[0], &alias) != nil {
+		if len(problem.Path) == 0 || json.Unmarshal(problem.Path[0], &alias) != nil {
 			return runner.Fail(apiError)
 		}
-		if repo, ok := reply.Data[alias]; !ok || repo != nil || missing[alias] {
+		if _, ok := reply.Data[alias]; !ok {
 			return runner.Fail(invalidResponse)
 		}
-		missing[alias] = true
+		if first, ok := problems[alias]; !ok || first.missing() {
+			problems[alias] = problem
+		}
 	}
-	return readGitHubRepositories(batch, reply.Data, missing, repositories)
-}
-
-func readGitHubRepositories(
-	batch []config.UpstreamEntry, data map[string]*githubRepository, missing map[string]bool,
-	repositories map[string]repository,
-) error {
-	if len(data) != len(batch) {
+	if len(reply.Data) != len(batch) {
 		return runner.Fail(invalidResponse)
 	}
 	for i, entry := range batch {
 		alias := githubAlias(i)
-		if missing[alias] {
-			repositories[entry.Repository] = repository{missing: true}
+		repo, err := readGitHubRepository(entry, reply.Data, alias, problems)
+		if err != nil {
+			p.failures[entry.Repository] = err
 			continue
 		}
-		repo, ok := data[alias]
-		if !ok || repo == nil || repo.Archived == nil ||
-			!config.UpstreamRepository(repo.NameWithOwner) {
-			return runner.Fail(invalidResponse)
-		}
-		repositories[entry.Repository] = repo.metadata(entry.Repository)
+		p.read[entry.Repository] = repo
 	}
 	return nil
+}
+
+func (p githubProblem) missing() bool { return p.Type == "NOT_FOUND" && len(p.Path) == 1 }
+
+func readGitHubRepository(
+	entry config.UpstreamEntry, data map[string]*githubRepository, alias string,
+	problems map[string]githubProblem,
+) (repository, error) {
+	repo, ok := data[alias]
+	if problem, failed := problems[alias]; failed {
+		switch {
+		case !problem.missing():
+			return repository{}, runner.Fail(apiError)
+		case repo != nil:
+			return repository{}, runner.Fail(invalidResponse)
+		default:
+			return repository{missing: true}, nil
+		}
+	}
+	if !ok || repo == nil || repo.Archived == nil ||
+		!config.UpstreamRepository(repo.NameWithOwner) {
+		return repository{}, runner.Fail(invalidResponse)
+	}
+	return repo.metadata(entry.Repository), nil
 }
 
 func (r *githubRepository) metadata(name string) repository {

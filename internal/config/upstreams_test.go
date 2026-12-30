@@ -94,6 +94,7 @@ func TestUpstreamsRejectsInvalidConfig(t *testing.T) {
 		`{"collectionTimeoutSeconds":21601}`,
 		`{"typo":true}`,
 		`{"githubTokenFile":"relative"}`,
+		`{"userAgent":"bad\nagent"}`,
 		`{"catalogFile":"relative"}`,
 		`{"catalogFile":"/config/upstreams.json","catalog":[]}`,
 		`{"catalog":[{"repository":"../repo"}]}`,

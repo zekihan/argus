@@ -1962,6 +1962,11 @@
             "enabled": {
               "type": "boolean"
             },
+            "userAgent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
             "requestTimeoutSeconds": {
               "type": "integer",
               "minimum": 1,

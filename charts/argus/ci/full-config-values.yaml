@@ -575,6 +575,7 @@
       "requestTimeoutSeconds": 30,
       "collectionTimeoutSeconds": 45,
       "maxSampleAgeSeconds": 64800,
+      "userAgent": "Argus (+mailto:ops@example.com)",
       "alert": "upstream",
       "alertUnit": "item",
       "dependsOn": [],

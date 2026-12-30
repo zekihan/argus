@@ -169,6 +169,7 @@ func builtinPolicies() map[string]Policy {
 	upstream.Dimensions = map[string]DimensionOverride{
 		"stale":      {Notify: NotifyQuiet, ReminderSeconds: new(7 * 24 * 60 * 60)},
 		"collection": {MinFailures: new(2), AfterSeconds: new(6 * 60 * 60)},
+		"source":     {MinFailures: new(2), AfterSeconds: new(6 * 60 * 60)},
 	}
 	// A finding has already waited out the key grace period, so it pages on
 	// its first sample. One failed Cert Spotter request does not page; the

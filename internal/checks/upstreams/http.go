@@ -17,6 +17,7 @@ const (
 	maxResponse     = 2 * 1024 * 1024
 
 	apiError        = "api_error"
+	apiUnreachable  = "api_unreachable"
 	invalidResponse = "invalid_response"
 	rateLimited     = "rate_limited"
 )
@@ -32,6 +33,7 @@ func redirectPolicy(req *http.Request, via []*http.Request) error {
 }
 
 func (c *Check) do(req *http.Request) (*http.Response, error) {
+	req.Header.Set("User-Agent", c.userAgent)
 	resp, err := c.client.Do(req)
 	switch {
 	case err == nil:
@@ -39,7 +41,7 @@ func (c *Check) do(req *http.Request) (*http.Response, error) {
 	case errors.Is(err, context.DeadlineExceeded):
 		return nil, context.DeadlineExceeded
 	default:
-		return nil, runner.Fail("api_unreachable")
+		return nil, runner.Fail(apiUnreachable)
 	}
 }
 

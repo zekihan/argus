@@ -3,6 +3,7 @@ package upstreams
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -14,16 +15,19 @@ import (
 
 const name = "upstreams"
 
-var dimensions = []string{"archived", "found", "renamed", "stale"}
+var dimensions = []string{"archived", "found", "renamed", "source", "stale"}
 
 type Check struct {
 	entries   []config.UpstreamEntry
 	tokenFile string
+	userAgent string
 	client    *http.Client
 
 	// The runner serializes collection calls.
 	githubBlockedUntil time.Time
 	retryDelay         time.Duration
+	partial            bool                  // The last pass could not read every source.
+	known              map[string]repository // Last successful reading of each repository.
 }
 
 type repository struct {
@@ -33,22 +37,35 @@ type repository struct {
 	renamed         bool
 }
 
+// pass gathers one collection: each public entry ends up read or failed.
+type pass struct {
+	read     map[string]repository
+	failures map[string]error
+}
+
+func (p *pass) fail(entries []config.UpstreamEntry, err error) {
+	for _, entry := range entries {
+		p.failures[entry.Repository] = err
+	}
+}
+
 func New(cfg config.Upstreams, timeout time.Duration) *Check {
 	return &Check{
 		entries:   slices.Clone(cfg.Entries()),
 		tokenFile: cfg.GitHubTokenFile,
+		userAgent: cfg.UserAgent,
 		client:    &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy},
 	}
 }
 
 func (c *Check) Name() string { return name }
 
-// NextPollDelay backs off consecutive collection failures, all of which
-// indicate infrastructure trouble. Repository failures are successful samples.
+// NextPollDelay backs off consecutive passes that could not read every source.
+// Verdicts about a repository are successful samples.
 func (c *Check) NextPollDelay(interval time.Duration, now time.Time, err error) time.Duration {
 	delay := interval
 	switch {
-	case err == nil:
+	case err == nil && !c.partial:
 		c.retryDelay = 0
 	case c.retryDelay == 0:
 		c.retryDelay = min(10*time.Minute, interval)
@@ -68,41 +85,70 @@ func (c *Check) Describe() []result.Collection {
 	return []result.Collection{{Route: name, Check: name, Dimensions: dimensions, Items: items}}
 }
 
+// Collect reads every source it can. A source, batch or repository that cannot be
+// read fails only its own entries; the collection fails when nothing was read.
 func (c *Check) Collect(ctx context.Context, clock func() time.Time) ([]result.Collection, error) {
-	repositories := make(map[string]repository, len(c.entries))
-	var github []config.UpstreamEntry
+	p := &pass{read: make(map[string]repository), failures: make(map[string]error)}
+	var github, forgejo []config.UpstreamEntry
 	for _, entry := range c.entries {
 		switch {
 		case entry.Private:
-			continue
 		case entry.GitHub():
 			github = append(github, entry)
 		default:
-			repo, err := c.forgejo(ctx, entry)
-			if err != nil {
-				return nil, &runner.FailureError{Code: runner.Code(err), Source: "forgejo"}
-			}
-			repositories[entry.Repository] = repo
+			forgejo = append(forgejo, entry)
 		}
 	}
 	if len(github) != 0 {
-		if err := c.github(ctx, clock, github, repositories); err != nil {
-			return nil, &runner.FailureError{Code: runner.Code(err), Source: "github"}
-		}
+		c.github(ctx, clock, github, p)
 	}
+	c.forgejoEntries(ctx, forgejo, p)
+	c.partial = len(p.failures) != 0
+	if c.partial && len(p.read) == 0 {
+		return nil, collectionFailure(github, forgejo, p)
+	}
+	if c.known == nil {
+		c.known = make(map[string]repository, len(p.read))
+	}
+	maps.Copy(c.known, p.read)
+
 	collections := c.Describe()
 	now := clock()
 	for i, entry := range c.entries {
-		evaluate(&collections[0].Items[i], entry, repositories[entry.Repository], now)
+		c.evaluate(&collections[0].Items[i], entry, p.failures[entry.Repository], now)
 	}
 	return collections, nil
 }
 
-func evaluate(item *result.Item, entry config.UpstreamEntry, repo repository, now time.Time) {
+func collectionFailure(github, forgejo []config.UpstreamEntry, p *pass) error {
+	source, entries := "github", github
+	if len(entries) == 0 {
+		source, entries = "forgejo", forgejo
+	}
+	return &runner.FailureError{
+		Code:   runner.Code(p.failures[entries[0].Repository]),
+		Source: source,
+	}
+}
+
+func (c *Check) evaluate(
+	item *result.Item, entry config.UpstreamEntry, failure error, now time.Time,
+) {
 	item.Results = map[string]string{
-		"found": result.NA, "archived": result.NA, "renamed": result.NA, "stale": result.NA,
+		"found": result.NA, "archived": result.NA, "renamed": result.NA, "source": result.NA,
+		"stale": result.NA,
 	}
 	if entry.Private {
+		return
+	}
+	item.Results["source"] = result.OK
+	if failure != nil {
+		item.Results["source"] = result.Reason(runner.Code(failure))
+	}
+	// An unreadable repository keeps its last verdicts, so an outage neither
+	// resolves nor raises them.
+	repo, ok := c.known[entry.Repository]
+	if !ok {
 		return
 	}
 	if repo.missing {

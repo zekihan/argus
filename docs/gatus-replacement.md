@@ -386,6 +386,8 @@ which read the catalog, move with it.
   - `archived`;
   - `found`;
   - `renamed`: the canonical name differs from the catalog key; fix the catalog.
+  - `source`: whether this pass could read the repository, with the reason if it could not. The
+    other dimensions keep their last known result meanwhile (`n/a` if there is none since start).
   - `stale`: neither a default-branch commit nor a release in `staleAfterDays` (default 365).
 - `stale` details:
   - A repository may set its own `staleAfterDays` in the catalog, with a required comment, for
@@ -400,7 +402,8 @@ which read the catalog, move with it.
     quietly (*Policies*).
 - GraphQL reports a missing repository as an `errors[]` entry of type `NOT_FOUND` whose `path` is
   that repository's alias, with its data `null`. That is `found: missing` for the one item. Any
-  other GraphQL error, and any 401, 403, 429 or 5xx, fails `collection` closed.
+  other error on a repository's alias fails `source` for that item. An error without an alias, and
+  any 401, 403, 429 or 5xx, fails `source` for the batch.
 - Entries marked `private: true` are never queried; the public-metadata token would get
   `NOT_FOUND` for them.
 - The collection runs every 6 h by default. Its HTTP requests have a separate 30 s timeout and
@@ -408,8 +411,13 @@ which read the catalog, move with it.
   timeout, which must be shorter than the interval.
 - After a failed pass Argus retries in 10 minutes, doubling the delay up to the normal interval
   on consecutive failures. A successful pass resets the delay. The next poll also waits until
-  any known GitHub rate-limit block expires. Failures log the source as `github` or `forgejo`;
-  an error from either source fails the whole pass.
+  any known GitHub rate-limit block expires. A pass that misses some repositories is retried on
+  the same schedule.
+- One unavailable source, GitHub batch or repository never blocks the others. Only a pass that
+  read nothing fails `collection`, and logs the source as `github` or `forgejo`. The rest of a
+  forge's repositories are skipped once the forge times out, is unreachable or rate-limits.
+- Requests send `userAgent` (default `Argus`). Codeberg answers 403 to Go's default and asks for
+  contact details.
 - Exemptions keep `private: true`, a comment and an owner, as the catalog contract in
   `tests/gitops/test_image_digest_contract.py` requires.
 - The fine-grained public-metadata token moves from the `gatus` SOPS document to Argus's. It
@@ -647,7 +655,8 @@ hour, since expiry is days away.
 | `domain` | RDAP | 1 h | 1 h | first success | 4 / 2 h |
 | `upstream` | upstream repositories | 6 h | first failure (`minFailures: 1`) | first success | first failure |
 | `upstream`, `stale` | stale repositories | 6 h | first failure, quiet | first success | none |
-| `upstream`, `collection` | GitHub or Codeberg unreachable, rate-limited or erroring | 6 h, with failure backoff | 6 h of continuous failure, at least 2 failed passes | first success | none |
+| `upstream`, `source` | one repository, batch or forge cannot be read | 6 h, with failure backoff | 6 h of continuous failure, at least 2 failed passes | first success | none |
+| `upstream`, `collection` | no repository can be read | 6 h, with failure backoff | 6 h of continuous failure, at least 2 failed passes | first success | none |
 | `service` | `pipeline` (CT 116 services and alerting path) | 1 min | 5 min | 3 min | none |
 | `ct` | Certificate Transparency issuances | 15 min | first failure (`minFailures: 1`) | first success | none |
 | `ct`, `collection` | Cert Spotter unreachable or erroring | 15 min | 1 h of continuous failure, at least 2 failed passes | first success | none |
@@ -662,6 +671,7 @@ for `stale`.
                "dimensions": {"robustness": {"notify": "none"}}},
   "upstream": {"afterSeconds": 0, "minFailures": 1, "resolveAfterSeconds": 0, "notify": "page",
                "dimensions": {"stale": {"notify": "quiet", "reminderSeconds": 604800},
+                              "source": {"minFailures": 2, "afterSeconds": 21600},
                               "collection": {"minFailures": 2, "afterSeconds": 21600}}}
 }
 ```

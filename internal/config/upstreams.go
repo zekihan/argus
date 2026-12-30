@@ -24,6 +24,7 @@ type Upstreams struct {
 	Enabled               bool            `json:"enabled,omitempty"`
 	RequestTimeoutSeconds int             `json:"requestTimeoutSeconds,omitempty"`
 	GitHubTokenFile       string          `json:"githubTokenFile,omitempty"`
+	UserAgent             string          `json:"userAgent,omitempty"`
 	Catalog               []UpstreamEntry `json:"catalog,omitempty"`
 	CatalogFile           string          `json:"catalogFile,omitempty"`
 
@@ -67,6 +68,7 @@ func (u *Upstreams) applyDefaults(c *Config) {
 	u.IntervalSeconds = orDefault(u.IntervalSeconds, 6*60*60)
 	u.CollectionTimeoutSeconds = orDefault(u.CollectionTimeoutSeconds, 180)
 	u.RequestTimeoutSeconds = orDefault(u.RequestTimeoutSeconds, 30)
+	u.UserAgent = orDefaultString(u.UserAgent, defaultUserAgent)
 	interval, timeout, _ := c.Timing(u.Schedule)
 	if u.MaxSampleAgeSeconds == 0 && interval > 0 && interval <= maxSeconds &&
 		timeout > 0 && timeout <= maxSeconds {
@@ -84,6 +86,9 @@ func (u *Upstreams) validate() error {
 		return errors.New(
 			"requestTimeoutSeconds must be less than collectionTimeoutSeconds, which must be less than intervalSeconds",
 		)
+	}
+	if !validUserAgent(u.UserAgent) {
+		return errors.New("invalid userAgent")
 	}
 	if u.GitHubTokenFile != "" && !upstreamFile(u.GitHubTokenFile) {
 		return errors.New("githubTokenFile must be an absolute file path")

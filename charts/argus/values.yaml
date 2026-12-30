@@ -222,6 +222,8 @@ checks:
   upstreams:
     enabled: false
     # requestTimeoutSeconds defaults to 30 and collectionTimeoutSeconds defaults to 180.
+    # userAgent defaults to "Argus". Codeberg refuses generic clients and asks for
+    # contact details, for example "Argus (+mailto:ops@example.com)".
     catalog: []
   # Certificate Transparency through the Cert Spotter API. Requires store.enabled
   # and checks.certificates, which records cert-manager's public keys. Polls every

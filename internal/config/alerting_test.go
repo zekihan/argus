@@ -50,6 +50,10 @@ func assertDimensionOverrides(t *testing.T, a *Alerting) {
 		p.After != time.Minute || p.MinFailures != 2 || p.Reminder != 7*24*time.Hour {
 		t.Fatal(p)
 	}
+	if p := policies["upstream"].ForDimension("source"); p.Notify != NotifyPage ||
+		p.After != 6*time.Hour || p.MinFailures != 2 {
+		t.Fatal(p)
+	}
 }
 
 func TestRejectInvalidAlerting(t *testing.T) {
