@@ -376,6 +376,60 @@ func findCollection(collections []result.Collection, route string) (result.Colle
 	return result.Collection{}, false
 }
 
+// The API, index and transition metrics all render the same inventory. Keep
+// the original sample for history, which records one collection failure per
+// missing item instead of a failure for each of its unobserved dimensions.
+func (e *entry) publication(collected []result.Collection) []result.Collection {
+	published := make([]result.Collection, len(e.described))
+	for i, d := range e.described {
+		c, found := findCollection(collected, d.Route)
+		if !found {
+			published[i] = unsampled(d, result.Reason("missing"), true)
+			continue
+		}
+		published[i] = includeExpected(c, d)
+	}
+	return published
+}
+
+func includeExpected(c, d result.Collection) result.Collection {
+	if len(d.Items) == 0 {
+		return c
+	}
+	positions := make(map[string]int, len(c.Items))
+	for i, item := range c.Items {
+		positions[item.Target] = i
+	}
+	var missing []string
+	for _, expected := range d.Items {
+		i, found := positions[expected.Target]
+		if found && c.Items[i].Results != nil {
+			continue
+		}
+		if len(missing) == 0 {
+			c.Items = slices.Clone(c.Items)
+		}
+		missing = append(missing, expected.Target)
+		item := result.Item{Target: expected.Target, Results: map[string]string{}}
+		for _, dim := range d.Dimensions {
+			item.Results[dim] = result.Reason("missing")
+		}
+		if found {
+			c.Items[i] = item
+		} else {
+			c.Items = append(c.Items, item)
+		}
+	}
+	if inventory := c.Results["inventory"]; len(missing) > 0 &&
+		(inventory == "" || result.Healthy(inventory)) {
+		results := make(map[string]string, len(c.Results)+1)
+		maps.Copy(results, c.Results)
+		results["inventory"] = result.Inventory(missing, nil)
+		c.Results = results
+	}
+	return c
+}
+
 // Envelopes renders every aggregate of the named check.
 func (r *Runner) Envelopes(name string, now time.Time) []result.Envelope {
 	var out []result.Envelope
@@ -470,10 +524,10 @@ func (r *Runner) refreshEntry(ctx context.Context, e *entry) time.Duration {
 		r.logger.LogAttrs(collectCtx, slog.LevelError, "Collection failed", attrs...)
 		return delay
 	}
-	e.collections, e.sampledAt, e.failure = collections, startedAt, ""
+	e.collections, e.sampledAt, e.failure = e.publication(collections), startedAt, ""
 	e.mu.Unlock()
 	items, unhealthy := 0, 0
-	for _, c := range collections {
+	for _, c := range e.collections {
 		aggregate := c.Aggregate(result.OK, startedAt, startedAt)
 		r.observeCollection(c.Route, aggregate.Healthy)
 		r.transition(e, "/v1/"+c.Route, aggregate.Summary)
@@ -547,18 +601,7 @@ func (r *Runner) lookupEntry(e *entry, path string, now time.Time) (int, any, bo
 		}
 		item, found := c.Find(target)
 		if !found {
-			if item, found = d.Find(target); !found {
-				return http.StatusNotFound, map[string]string{"reason": "unknown item"}, true
-			}
-			// An expected item absent from a published sample fails closed;
-			// before the first sample it is simply pending.
-			item.Results = map[string]string{}
-			if e.collections != nil {
-				for _, dim := range d.Dimensions {
-					item.Results[dim] = result.Reason("missing")
-				}
-			}
-			item.Values = map[string]any{}
+			return http.StatusNotFound, map[string]string{"reason": "unknown item"}, true
 		}
 		envelope := c.ItemEnvelope(item, status, sampled, now)
 		return httpStatus(envelope.Healthy), envelope, true
