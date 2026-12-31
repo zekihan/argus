@@ -85,6 +85,7 @@ func (e *Engine) prepareFailure(c *collectionState, i *Incident, at time.Time) {
 				delete(i.Windows, dim)
 			} else {
 				w.Cap = ""
+				w.Continuous = failureRun{}
 				i.Windows[dim] = w
 			}
 		}
@@ -128,11 +129,6 @@ func (e *Engine) measure(
 	boundary, eligible := e.sampleGeneration(c, i.Item, sample)
 	waiting := !eligible && e.awaitingGate(c, sample.end)
 	promoting := e.promotionKeepsMaturity(c, i)
-	if i.Continuous.Start.IsZero() {
-		i.Continuous.Start = sample.end
-		i.Continuous.Recoveries = e.recoveries(c)
-	}
-	i.Continuous.Count++
 	current := make(map[string]window)
 	for _, f := range failures {
 		if _, seen := current[f.Dimension]; !seen {
@@ -144,11 +140,13 @@ func (e *Engine) measure(
 				}
 				advanceWindow(&w, p, sample.end, boundary, eligible)
 			}
-			if w.Cap == "" && i.Continuous.Count >= p.MinFailures &&
-				sample.end.Sub(i.Continuous.Start) >= 3*p.After {
-				w.Cap = e.cap(c, i.Continuous.Recoveries)
-				w.Mature = w.Mature || w.Cap != ""
+			run := &w.Continuous
+			if opaque {
+				// Collector outages can alternate with observations of the
+				// underlying failure. Keep their own count until the subject passes.
+				run = &i.Continuous
 			}
+			e.advanceCap(c, &w, run, p, sample.end)
 			current[f.Dimension] = w
 		}
 	}
@@ -157,6 +155,22 @@ func (e *Engine) measure(
 	}
 	i.Windows = current
 	i.recordMatureWindows(c.Policy, failures)
+}
+
+func (e *Engine) advanceCap(
+	c *collectionState, w *window, run *failureRun, p config.FailurePolicy, at time.Time,
+) {
+	if len(c.DependsOn) == 0 || w.Cap != "" {
+		return
+	}
+	if run.Start.IsZero() {
+		run.Start, run.Recoveries = at, e.recoveries(c)
+	}
+	run.Count++
+	if run.Count >= p.MinFailures && at.Sub(run.Start) >= 3*p.After {
+		w.Cap = e.cap(c, run.Recoveries)
+		w.Mature = w.Mature || w.Cap != ""
+	}
 }
 
 func (i *Incident) recordMatureWindows(policy config.Policy, failures []Failure) {

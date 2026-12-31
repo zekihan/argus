@@ -301,6 +301,76 @@ func TestFlappingGateAndDependentCap(t *testing.T) {
 	}
 }
 
+func TestGateCapCannotBorrowAnotherDimensionsWindow(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[1].Policy = (&config.Alerting{}).ResolvedPolicies()["cluster"]
+	s.start()
+	for minute := range 13 {
+		s.at(minute)
+		if minute == 1 || minute == 5 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		failures := []string{"instances"}
+		if minute >= 9 {
+			failures = append(failures, "available")
+		}
+		s.send(sample(testCheck, testItem, s.now, s.now, failures...))
+		if minute < 12 {
+			s.empty()
+		}
+	}
+	m := s.expect(kindFiring)
+	if m.i.CappedBy != "" || len(m.i.Failures) != 1 || m.i.Failures[0].Dimension != "available" {
+		t.Fatal(m.i.CappedBy, m.i.Failures)
+	}
+}
+
+func TestGateCapCountsRecoveriesSinceDimensionFailed(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[0].Policy.Failure.After = time.Hour
+	s.specs[1].Policy = (&config.Alerting{}).ResolvedPolicies()["cluster"]
+	s.start()
+	for minute := range 15 {
+		s.at(minute)
+		if minute == 1 || minute == 3 || minute >= 5 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		if minute >= 5 {
+			s.sample(testCheck, "instances", "available")
+		} else {
+			s.sample(testCheck, "instances")
+		}
+		s.empty()
+	}
+}
+
+func TestDimensionCapSurvivesShortRestart(t *testing.T) {
+	s := gatedScenario(t)
+	s.persist()
+	for minute := range 10 {
+		s.at(minute)
+		if minute == 6 {
+			s.start()
+		}
+		if minute == 1 || minute == 5 || minute >= 8 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		s.sample(testCheck, testDim)
+		if minute < 9 {
+			s.empty()
+		}
+	}
+	if m := s.expect(kindFiring); m.i.Collection != testCheck || m.i.CappedBy != testGate {
+		t.Fatal(m.i)
+	}
+}
+
 func TestIsolatedGateFailuresDoNotFlap(t *testing.T) {
 	s := gatedScenario(t)
 	for minute := range 20 {

@@ -177,10 +177,11 @@ type Delivery struct {
 }
 
 type window struct {
-	Mature        bool      `json:"mature,omitempty"`
-	Cap           string    `json:"cap,omitempty"`
-	Eligible      time.Time `json:"eligible,omitzero"`
-	EligibleCount int       `json:"eligibleCount"`
+	Mature        bool       `json:"mature,omitempty"`
+	Cap           string     `json:"cap,omitempty"`
+	Continuous    failureRun `json:"continuous,omitzero"`
+	Eligible      time.Time  `json:"eligible,omitzero"`
+	EligibleCount int        `json:"eligibleCount"`
 }
 
 type failureRun struct {
