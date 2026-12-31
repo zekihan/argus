@@ -250,7 +250,7 @@ func (r *Runner) Index(now time.Time) (int, Index) {
 		}
 		for _, d := range e.described {
 			c := e.collection(d)
-			aggregate := c.Aggregate(status, sampled, now)
+			aggregate := r.aggregate(c, status, sampled, now)
 			routes["/v1/"+c.Route] = aggregate.Summary
 			if !aggregate.Healthy {
 				unhealthy++
@@ -265,7 +265,7 @@ func (r *Runner) Index(now time.Time) (int, Index) {
 		c := r.scheduled[route]
 		names = append(names, route)
 		c.mu.RLock()
-		aggregate := c.aggregate(now)
+		aggregate := r.scheduledAggregate(c, now)
 		if c.stalled(now, r.scheduledSince) {
 			stalled = append(stalled, route)
 		}
@@ -440,7 +440,7 @@ func (r *Runner) Envelopes(name string, now time.Time) []result.Envelope {
 		e.mu.RLock()
 		status, sampled := e.status(now)
 		for _, d := range e.described {
-			out = append(out, e.collection(d).Aggregate(status, sampled, now))
+			out = append(out, r.aggregate(e.collection(d), status, sampled, now))
 		}
 		e.mu.RUnlock()
 	}
@@ -528,8 +528,7 @@ func (r *Runner) refreshEntry(ctx context.Context, e *entry) time.Duration {
 	e.mu.Unlock()
 	items, unhealthy := 0, 0
 	for _, c := range e.collections {
-		aggregate := c.Aggregate(result.OK, startedAt, startedAt)
-		r.observeCollection(c.Route, aggregate.Healthy)
+		aggregate := r.aggregate(c, result.OK, startedAt, completedAt)
 		r.transition(e, "/v1/"+c.Route, aggregate.Summary)
 		for target, summary := range aggregate.Items {
 			items++
@@ -592,7 +591,7 @@ func (r *Runner) lookupEntry(e *entry, path string, now time.Time) (int, any, bo
 	for _, d := range described {
 		c := e.collection(d)
 		if path == d.Route {
-			envelope := c.Aggregate(status, sampled, now)
+			envelope := r.aggregate(c, status, sampled, now)
 			return httpStatus(envelope.Healthy), envelope, true
 		}
 		target, ok := strings.CutPrefix(path, d.Route+"/")

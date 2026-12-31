@@ -64,8 +64,7 @@ func (r *Runner) PublishScheduled(
 	c.mu.Lock()
 	state := c.items[item.Target]
 	state.item, state.observed = item, end
-	aggregate := c.aggregate(end)
-	r.observeCollection(route, aggregate.Healthy)
+	r.scheduledAggregate(c, end)
 	c.mu.Unlock()
 
 	sample := store.Sample{
@@ -98,7 +97,7 @@ func (r *Runner) lookupScheduled(path string, now time.Time) (int, any) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if !hasItem {
-		envelope := c.aggregate(now)
+		envelope := r.scheduledAggregate(c, now)
 		return httpStatus(envelope.Healthy), envelope
 	}
 	state := c.items[name]
