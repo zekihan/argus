@@ -171,6 +171,21 @@ func syncResult(status string, since, window time.Duration, values map[string]an
 	}
 }
 
+func progressingResult(transition string, now time.Time, observed, window time.Duration) string {
+	// Use the observed window if the transition is missing or in the future.
+	if t, err := kube.ParseTime(transition); err == nil && !t.After(now) {
+		observed = now.Sub(t)
+	}
+	if observed <= window {
+		return result.OK
+	}
+	return result.Reason(
+		"progressing",
+		result.Labeled("for", result.Dur(observed.Seconds())),
+		result.Labeled("max", result.Dur(window.Seconds())),
+	)
+}
+
 func (c *Check) application(app Application, now time.Time) result.Item {
 	name := app.Metadata.Name
 	// A replacement Application can reuse the same name between samples.
@@ -214,19 +229,13 @@ func (c *Check) application(app Application, now time.Time) result.Item {
 	case "Missing":
 		results["health"] = result.Reason("missing")
 	case "Progressing":
-		// From the health lastTransitionTime when Argo CD records one.
 		since := c.seen.Active(observationKey+"/progressing", true, now)
-		if t, err := kube.ParseTime(app.Status.Health.LastTransitionTime); err == nil {
-			since = now.Sub(t)
-		}
-		results["health"] = result.OK
-		if since > progressingFor {
-			results["health"] = result.Reason(
-				"progressing",
-				result.Labeled("for", result.Dur(since.Seconds())),
-				result.Labeled("max", result.Dur(progressingFor.Seconds())),
-			)
-		}
+		results["health"] = progressingResult(
+			app.Status.Health.LastTransitionTime,
+			now,
+			since,
+			progressingFor,
+		)
 	default:
 		results["health"] = result.Reason("unknown")
 	}

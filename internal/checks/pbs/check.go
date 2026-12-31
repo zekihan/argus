@@ -285,6 +285,10 @@ func countVerifications(
 	for _, snapshot := range snapshots {
 		switch snapshot.Verification {
 		case VerifyOK:
+			if snapshot.VerifiedAt.IsZero() || snapshot.VerifiedAt.After(now) {
+				counts.unreadable++
+				continue
+			}
 			counts.verified++
 			if counts.oldest.IsZero() || snapshot.VerifiedAt.Before(counts.oldest) {
 				counts.oldest = snapshot.VerifiedAt
