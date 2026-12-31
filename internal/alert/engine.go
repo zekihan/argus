@@ -117,6 +117,7 @@ type collectionState struct {
 
 type sampleState struct {
 	last, staleAt time.Time
+	healthy       bool
 	dimensions    map[string]string
 	failures      []StatusFailure
 	latency       *time.Duration
@@ -144,14 +145,16 @@ type Incident struct {
 	Level    level         `json:"level"`
 	Reminder time.Duration `json:"reminder"`
 
-	Continuous  failureRun        `json:"continuous,omitzero"`
-	Windows     map[string]window `json:"windows,omitempty"`
-	Failures    []Failure         `json:"failures,omitempty"`
-	Items       []string          `json:"items,omitempty"`
-	CappedBy    string            `json:"cappedBy,omitempty"`
-	Suppression Suppression       `json:"suppression"`
-	Real        Delivery          `json:"real"`
-	Shadow      Delivery          `json:"shadow"`
+	// The legacy "continuous" field includes unrelated dimensions. Leave it
+	// to the document's unknown-field handling for older readers.
+	CollectorRun failureRun        `json:"collectorRun,omitzero"`
+	Windows      map[string]window `json:"windows,omitempty"`
+	Failures     []Failure         `json:"failures,omitempty"`
+	Items        []string          `json:"items,omitempty"`
+	CappedBy     string            `json:"cappedBy,omitempty"`
+	Suppression  Suppression       `json:"suppression"`
+	Real         Delivery          `json:"real"`
+	Shadow       Delivery          `json:"shadow"`
 
 	sampleStart     time.Time
 	fresh           bool
@@ -177,10 +180,11 @@ type Delivery struct {
 }
 
 type window struct {
-	Mature        bool      `json:"mature,omitempty"`
-	Cap           string    `json:"cap,omitempty"`
-	Eligible      time.Time `json:"eligible,omitzero"`
-	EligibleCount int       `json:"eligibleCount"`
+	Mature        bool       `json:"mature,omitempty"`
+	Cap           string     `json:"cap,omitempty"`
+	Continuous    failureRun `json:"continuous,omitzero"`
+	Eligible      time.Time  `json:"eligible,omitzero"`
+	EligibleCount int        `json:"eligibleCount"`
 }
 
 type failureRun struct {

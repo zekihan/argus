@@ -301,6 +301,130 @@ func TestFlappingGateAndDependentCap(t *testing.T) {
 	}
 }
 
+func TestGateCapCannotBorrowAnotherDimensionsWindow(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[1].Policy = (&config.Alerting{}).ResolvedPolicies()["cluster"]
+	s.start()
+	for minute := range 13 {
+		s.at(minute)
+		if minute == 1 || minute == 5 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		failures := []string{"instances"}
+		if minute >= 9 {
+			failures = append(failures, "available")
+		}
+		s.send(sample(testCheck, testItem, s.now, s.now, failures...))
+		if minute < 12 {
+			s.empty()
+		}
+	}
+	m := s.expect(kindFiring)
+	if m.i.CappedBy != "" || len(m.i.Failures) != 1 || m.i.Failures[0].Dimension != "available" {
+		t.Fatal(m.i.CappedBy, m.i.Failures)
+	}
+}
+
+func TestGateCapCountsRecoveriesSinceDimensionFailed(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[0].Policy.Failure.After = time.Hour
+	s.specs[1].Policy = (&config.Alerting{}).ResolvedPolicies()["cluster"]
+	s.start()
+	for minute := range 15 {
+		s.at(minute)
+		if minute == 1 || minute == 3 || minute >= 5 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		if minute >= 5 {
+			s.sample(testCheck, "instances", "available")
+		} else {
+			s.sample(testCheck, "instances")
+		}
+		s.empty()
+	}
+}
+
+func TestLegacyIncidentRunCannotCapFirstCollectorFailure(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[1].Policy.Failure.After = time.Hour
+	s.specs[1].Policy.Dimensions = map[string]config.DimensionOverride{
+		collectionDimension: {AfterSeconds: new(180)},
+	}
+	s.persist()
+	for minute := range 9 {
+		s.at(minute)
+		if minute == 1 || minute == 5 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		s.sample(testCheck, testDim)
+		s.empty()
+	}
+	// Older documents counted every failure in one incident-wide run.
+	i := s.e.collections[testCheck].subject("").current
+	raw, err := json.Marshal(map[string]any{
+		"id":      i.ID,
+		"key":     i.Key,
+		"state":   pending,
+		"started": monday,
+		"last":    s.now,
+		"windows": map[string]window{
+			testDim: {Eligible: monday.Add(6 * time.Minute), EligibleCount: 3},
+		},
+		"continuous": failureRun{
+			Start:      monday,
+			Count:      9,
+			Recoveries: map[string]uint64{testGate: 0},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.WriteAlerts(t.Context(), store.AlertWrite{Incidents: []store.Incident{{
+		ID: i.ID, Collection: testCheck, Active: true, Document: raw,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	s.at(9)
+	s.start()
+	s.sample(testGate)
+	s.sample(testCheck, collectionDimension)
+	s.empty()
+	rows, err := s.db.ActiveIncidents(t.Context())
+	if err != nil || len(rows) != 1 ||
+		!strings.Contains(string(rows[0].Document), `"continuous":`) {
+		t.Fatalf("legacy run was not preserved for rollback: %v", err)
+	}
+}
+
+func TestDimensionCapSurvivesShortRestart(t *testing.T) {
+	s := gatedScenario(t)
+	s.persist()
+	for minute := range 10 {
+		s.at(minute)
+		if minute == 6 {
+			s.start()
+		}
+		if minute == 1 || minute == 5 || minute >= 8 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		s.sample(testCheck, testDim)
+		if minute < 9 {
+			s.empty()
+		}
+	}
+	if m := s.expect(kindFiring); m.i.Collection != testCheck || m.i.CappedBy != testGate {
+		t.Fatal(m.i)
+	}
+}
+
 func TestIsolatedGateFailuresDoNotFlap(t *testing.T) {
 	s := gatedScenario(t)
 	for minute := range 20 {

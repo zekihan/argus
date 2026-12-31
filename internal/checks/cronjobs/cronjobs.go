@@ -155,19 +155,48 @@ func LastSuccess(value *string, now time.Time, maxAge int) (string, map[string]a
 	return result.OK, values
 }
 
-func finished(job Job) (bool, bool) {
-	if kube.ConditionTrue(job.Status.Conditions, "Failed") {
-		return true, true
-	}
-	return kube.ConditionTrue(job.Status.Conditions, "Complete"), false
+type run struct {
+	job          Job
+	at           time.Time
+	done, failed bool
 }
 
-func created(job Job) time.Time {
-	t, err := kube.ParseTime(job.Metadata.CreationTimestamp)
-	if err != nil {
-		return time.Time{}
+// Overlapping Jobs can finish in a different order from their creation.
+// Keep creation order as a fallback for histories without terminal times.
+func jobRun(job Job) run {
+	failure, found := kube.FindCondition(job.Status.Conditions, "Failed")
+	failed := found && failure.Status == "True"
+	r := run{
+		job:    job,
+		failed: failed,
+		done:   failed || kube.ConditionTrue(job.Status.Conditions, "Complete"),
 	}
-	return t
+	if !r.done {
+		return r
+	}
+	stamp := job.Status.CompletionTime
+	if failed {
+		stamp = failure.LastTransitionTime
+	}
+	if stamp == "" {
+		stamp = job.Metadata.CreationTimestamp
+	}
+	if at, err := kube.ParseTime(stamp); err == nil {
+		r.at = at
+	}
+	return r
+}
+
+func (r run) newer(other run) bool {
+	// An undated failure cannot safely be put behind a success.
+	unknown, otherUnknown := r.failed && r.at.IsZero(), other.failed && other.at.IsZero()
+	if unknown != otherUnknown {
+		return unknown
+	}
+	if r.at.Equal(other.at) {
+		return r.failed && !other.failed
+	}
+	return r.at.After(other.at)
 }
 
 func Evaluate(c config.CronJobs, sample Sample, now time.Time) result.Collection {
@@ -208,17 +237,14 @@ func Evaluate(c config.CronJobs, sample Sample, now time.Time) result.Collection
 				values["lastSchedule"] = t.Format(time.RFC3339)
 			}
 		}
-		var jobs []Job
+		var jobs []run
 		for _, job := range sample.Jobs {
 			if job.Metadata.Namespace == cron.Metadata.Namespace &&
 				kube.OwnedBy(job.Metadata, "CronJob", cron.Metadata.UID) {
-				jobs = append(jobs, job)
+				jobs = append(jobs, jobRun(job))
 			}
 		}
-		sort.SliceStable(
-			jobs,
-			func(i, j int) bool { return created(jobs[i]).After(created(jobs[j])) },
-		)
+		sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].newer(jobs[j]) })
 		evaluateRuns(jobs, cron.Status.LastSuccessfulTime, item, now, results, values)
 		// Kubernetes keeps one failed Job by default; when it cannot retain
 		// enough failures to reach the threshold, failures cannot be judged.
@@ -243,9 +269,6 @@ func Evaluate(c config.CronJobs, sample Sample, now time.Time) result.Collection
 	return collection
 }
 
-// evaluateRuns judges retained Jobs. The CronJob's lastSuccessfulTime is
-// evidence too: a success whose Job was already pruned (for example with
-// successfulJobsHistoryLimit: 0) supersedes every failure created before it.
 type runCounters struct {
 	stuck, active, consecutive int
 	counting, sawFinished      bool
@@ -318,8 +341,9 @@ func (c *runCounters) finishResults(
 	}
 }
 
+// A pruned success still supersedes failures known to precede it.
 func evaluateRuns(
-	jobs []Job,
+	jobs []run,
 	lastSuccessfulTime *string,
 	item config.CronJob,
 	now time.Time,
@@ -335,22 +359,21 @@ func evaluateRuns(
 	}
 	maxRun := float64(item.MaxRunSeconds)
 	c := runCounters{counting: true}
-	for _, job := range jobs {
-		done, failed := finished(job)
-		start, startErr := kube.ParseTime(runStart(job, done))
-		if !done {
-			c.noteActive(job, start, startErr, maxRun, now)
+	for _, r := range jobs {
+		start, startErr := kube.ParseTime(runStart(r.job, r.done))
+		if !r.done {
+			c.noteActive(r.job, start, startErr, maxRun, now)
 			continue
 		}
-		superseded := failed && !lastSuccess.IsZero() && !created(job).After(lastSuccess)
+		superseded := r.failed && !r.at.IsZero() && r.at.Before(lastSuccess)
 		if !c.sawFinished {
 			c.sawFinished = true
 			results["last_run"] = result.OK
-			values["lastRun"] = job.Metadata.Name
-			lastRunResult(job, failed, superseded, start, startErr, maxRun, results, values)
+			values["lastRun"] = r.job.Metadata.Name
+			lastRunResult(r.job, r.failed, superseded, start, startErr, maxRun, results, values)
 		}
 		if c.counting {
-			if failed && !superseded {
+			if r.failed && !superseded {
 				c.consecutive++
 			} else {
 				c.counting = false

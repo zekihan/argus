@@ -349,11 +349,42 @@ func (e *Engine) reconcileEffect(f effect, now time.Time) (effect, bool, bool) {
 		e.mark(i)
 		return f, false, true
 	}
-	if f.Next.Level != none && i.State == closed && i.Real.Level == none &&
-		f.Kind != kindCollapsed {
-		return collapse(i, f, now), true, true
+	if f.Next.Level == none {
+		// Resolutions and already collapsed intervals survive suppression.
+		return f, true, false
 	}
-	return f, true, false
+	if i.State == closed {
+		if i.Real.Level == none && e.reportDowntime(i) {
+			return collapse(i, f, now), true, true
+		}
+	} else {
+		// A retry can be claimed between evaluation ticks.
+		e.updateSuppression(i, now)
+		if !i.Suppression.active() && i.stillDue(f, now) {
+			return f, true, false
+		}
+	}
+	// Release the reference without acknowledging it. The normal batching
+	// path can then queue the current transition, including a resolution.
+	e.mark(i)
+	return f, false, true
+}
+
+func (e *Engine) reportDowntime(i *Incident) bool {
+	c := e.collections[i.Collection]
+	return c == nil || i.deliveryTest() ||
+		(e.maintenance(c, i.Closed).IsZero() && !e.muted(c, i.Item, i.Closed))
+}
+
+func (i *Incident) stillDue(f effect, now time.Time) bool {
+	// Preserve crash replay before a fresh sample and undelivered firings
+	// that may still need to collapse into a downtime interval.
+	if !i.fresh || i.Real.Level == none {
+		return true
+	}
+	m, send := i.notification(i.Real, now)
+	return send && (f.Kind == m.kind || f.Kind == kindOverflow) &&
+		f.Next.Level == m.next.Level && slices.Equal(f.Next.Items, m.next.Items)
 }
 
 func collapse(i *Incident, f effect, now time.Time) effect {

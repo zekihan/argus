@@ -184,6 +184,7 @@ func (a *alertRuntime) metricsHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
 		if r.URL.Path == "/metrics" {
+			a.engine.WriteItemMetrics(w)
 			ok := 0
 			if a.engine.SelfTestHealthy() {
 				ok = 1

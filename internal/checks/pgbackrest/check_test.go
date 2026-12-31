@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zekihan/go-commons/metrics"
+
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/result"
@@ -674,7 +676,13 @@ func TestEvaluatesAfterCollecting(t *testing.T) {
 	api := &slowAPI{cluster: cluster}
 	_, store := memoryStore(emptyLedger)
 	r := harness(New(testConfig(), api, store, false, discard))
+	reg := metrics.New()
+	r.SetMetrics(reg)
 	r.Refresh(t.Context(), "pgbackrest")
+	if got := reg.Gauge("argus_collection_healthy", metrics.Labels{"collection": Route}).
+		Get(); got != 1 {
+		t.Errorf("backup completed during collection, health gauge = %v", got)
+	}
 	if code, e := lookup(t, r, "db/db/repo1", time.Now()); code != 200 {
 		t.Fatal(code, e.Results)
 	}

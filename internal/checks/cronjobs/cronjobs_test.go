@@ -265,6 +265,42 @@ func TestRunHistoryDetailDoesNotAffectParity(t *testing.T) {
 	h.NoLeak(t, "hunter2")
 }
 
+func TestLastRunUsesTerminalTimesForOverlappingJobs(t *testing.T) {
+	const success = "2026-11-05T23:40:00Z"
+	c := cron(t, "a", "b", `{"status":{"lastSuccessfulTime":"`+success+`"}}`)
+	complete := job(
+		t,
+		"b-success",
+		"2026-11-05T23:00:00Z",
+		"2026-11-05T23:00:00Z",
+		success,
+		"Complete",
+	)
+	for _, tc := range []struct {
+		name, created, transition, want string
+		failures                        int
+	}{
+		{"newer failed last", "2026-11-05T23:30:00Z", "2026-11-05T23:50:00Z", "failed", 1},
+		{"older failed last", "2026-11-05T22:50:00Z", "2026-11-05T23:50:00Z", "failed", 1},
+		{"success finished last", "2026-11-05T23:30:00Z", "2026-11-05T23:35:00Z", "ok", 0},
+		{"missing time", "", "", "failed", 1},
+		{"malformed transition", "2026-11-05T23:30:00Z", "unknown", "failed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failed := job(t, "b-failure", tc.created, tc.created, "", "Failed")
+			failed.Status.Conditions[0].LastTransitionTime = tc.transition
+			sample := Sample{CronJobs: []CronJob{c}, Jobs: []Job{complete, failed}}
+			col := Evaluate(inventory("a", "b", 10800), sample, now)
+			got := col.Items[0]
+			if got.Results["last_run"] != tc.want ||
+				got.Values["consecutiveFailures"] != tc.failures ||
+				col.Aggregate("ok", now, now).Healthy != (tc.failures == 0) {
+				t.Fatal(got.Results, got.Values)
+			}
+		})
+	}
+}
+
 func TestActiveJobWithoutStartTimeUsesCreationTime(t *testing.T) {
 	c := cron(t, "a", "b", `{"status":{"lastSuccessfulTime":"2026-11-05T22:30:00Z"}}`)
 	for _, tc := range []struct {

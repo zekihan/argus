@@ -245,18 +245,23 @@ func evaluate(key string, cluster Cluster, now time.Time) result.Item {
 	return result.Item{Target: key, Results: result.Set(dimensions, results), Values: values}
 }
 
+type backupRun struct {
+	start  time.Time
+	failed bool
+}
+
 // scheduledBackups fails when the latest run of any backup CronJob failed.
 func scheduledBackups(cluster Cluster, now time.Time) string {
-	type run struct {
-		start             time.Time
-		failed, succeeded int
-	}
-	latest := map[string]run{}
+	latest := map[string]backupRun{}
 	for _, b := range cluster.Status.PGBackRest.ScheduledBackups {
+		failed := b.Failed > 0 && b.Succeeded == 0
 		start, startErr := kube.ParseTime(b.StartTime)
 		completion, completionErr := kube.ParseTime(b.CompletionTime)
 		if startErr != nil {
 			if completionErr != nil {
+				if failed {
+					return result.Reason("invalid_timestamp")
+				}
 				continue
 			}
 			start = completion
@@ -265,15 +270,19 @@ func scheduledBackups(cluster Cluster, now time.Time) string {
 			return result.Reason("future_timestamp")
 		}
 		if current, ok := latest[b.CronJobName]; !ok || start.After(current.start) {
-			latest[b.CronJobName] = run{start: start, failed: b.Failed, succeeded: b.Succeeded}
+			latest[b.CronJobName] = backupRun{start: start, failed: failed}
 		}
 	}
+	return latestBackupResult(latest)
+}
+
+func latestBackupResult(latest map[string]backupRun) string {
 	if len(latest) == 0 {
 		return result.NA
 	}
 	var failed []string
 	for name, r := range latest {
-		if r.failed > 0 && r.succeeded == 0 {
+		if r.failed {
 			failed = append(failed, name)
 		}
 	}

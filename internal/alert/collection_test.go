@@ -129,6 +129,62 @@ func TestCollectorOutageDoesNotResolveItem(t *testing.T) {
 	t.Fatal("item did not resolve after a confirmed pass")
 }
 
+func TestCollectorTimeoutCannotResumeAnExpiredItemWindow(t *testing.T) {
+	spec := collection(testCheck, 3*time.Minute, 0, 2)
+	spec.Unit, spec.Items = config.UnitItem, []string{testItem}
+	for _, gap := range []int{3, 20} {
+		t.Run((time.Duration(gap) * time.Minute).String(), func(t *testing.T) {
+			s := newScenario(t, spec)
+			s.persist()
+			s.collect(map[string]string{testItem: "stale"}, "")
+			s.empty()
+			s.at(gap)
+			s.start()
+			s.collect(map[string]string{testItem: "timeout"}, "timeout")
+			s.empty()
+			s.at(gap + 1)
+			s.collect(map[string]string{testItem: "stale"}, "")
+			if gap > 10 {
+				s.empty()
+				s.at(gap + 4)
+				s.collect(map[string]string{testItem: "stale"}, "")
+			}
+			if m := s.expect(kindFiring); m.i.Item != testItem {
+				t.Fatal(m.i)
+			}
+		})
+	}
+}
+
+func TestCollectorTimeoutCannotConfirmRestoredResolution(t *testing.T) {
+	spec := collection(testCheck, 0, 5*time.Minute, 1)
+	spec.Unit, spec.Items = config.UnitItem, []string{testItem}
+	s := newScenario(t, spec)
+	s.persist()
+	s.collect(map[string]string{testItem: "stale"}, "")
+	m := s.expect(kindFiring)
+	m.i.Real = m.next
+	s.e.mark(m.i)
+	s.tick()
+	s.at(1)
+	s.collect(map[string]string{testItem: ""}, "")
+	s.empty()
+	s.at(20)
+	s.start()
+	s.collect(map[string]string{testItem: "timeout"}, "timeout")
+	s.tick()
+	for minute := 21; minute <= 26; minute++ {
+		s.at(minute)
+		s.collect(map[string]string{testItem: ""}, "")
+		if minute < 26 {
+			s.empty()
+		}
+	}
+	if resolved := s.expect(kindResolved); resolved.i.ID != m.i.ID {
+		t.Fatal(resolved.i)
+	}
+}
+
 func TestMissingItemClearsOtherPendingWindows(t *testing.T) {
 	s := newScenario(t, collection(testCheck, 30*time.Minute, 0, 2))
 	for minute := range 10 {

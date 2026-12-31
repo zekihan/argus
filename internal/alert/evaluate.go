@@ -20,9 +20,10 @@ func (e *Engine) evaluate(
 		return
 	}
 	if sample.unobservedItem(c, s.key.Item) {
-		// The summary owns the collector failure and suppresses these items.
-		if i != nil {
-			i.Last, i.fresh = sample.end, true
+		// A collector failure cannot confirm a restored item or move the
+		// timestamp used to measure its restart gap.
+		if i != nil && i.fresh {
+			i.Last = sample.end
 			e.mark(i)
 		}
 		return
@@ -30,10 +31,7 @@ func (e *Engine) evaluate(
 	failures := sample.alertFailures(c)
 	opaque := sample.collectorFailure()
 	if len(failures) == 0 && !continuesThroughCollectionError(i, opaque) {
-		if i != nil {
-			i.sampleStart = sample.start
-		}
-		e.passing(ctx, c, s, sample.end)
+		e.passing(ctx, c, s, sample)
 		return
 	}
 	if i == nil {
@@ -81,12 +79,13 @@ func resumeGap(interval time.Duration) time.Duration {
 
 func (e *Engine) prepareFailure(c *collectionState, i *Incident, at time.Time) {
 	if !i.fresh && at.Sub(i.Last) > resumeGap(c.Interval) {
-		i.Continuous = failureRun{}
+		i.CollectorRun = failureRun{}
 		for dim, w := range i.Windows {
 			if !w.Mature || i.delivered().Level == none {
 				delete(i.Windows, dim)
 			} else {
 				w.Cap = ""
+				w.Continuous = failureRun{}
 				i.Windows[dim] = w
 			}
 		}
@@ -97,11 +96,13 @@ func (e *Engine) prepareFailure(c *collectionState, i *Incident, at time.Time) {
 	i.fresh, i.Last, i.Passed = true, at, time.Time{}
 }
 
-func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, at time.Time) {
+func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, sample observation) {
 	i := s.current
 	if i == nil {
 		return
 	}
+	i.sampleStart = sample.start
+	at := sample.end
 	if !i.fresh || i.Passed.IsZero() {
 		i.Passed = at
 	}
@@ -109,7 +110,7 @@ func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, at
 	i.Level, i.CappedBy = none, ""
 	i.Windows, i.Failures, i.Items = make(map[string]window), nil, nil
 	i.unknownFailures = nil
-	i.Continuous = failureRun{}
+	i.CollectorRun = failureRun{}
 	if i.Fired.IsZero() || at.Sub(i.Passed) >= c.Policy.ResolveAfter {
 		e.close(ctx, s, i, at, "healthy")
 		if g := e.gates[c.Gate]; g != nil && !i.Fired.IsZero() {
@@ -128,11 +129,6 @@ func (e *Engine) measure(
 	boundary, eligible := e.sampleGeneration(c, i.Item, sample)
 	waiting := !eligible && e.awaitingGate(c, sample.end)
 	promoting := e.promotionKeepsMaturity(c, i)
-	if i.Continuous.Start.IsZero() {
-		i.Continuous.Start = sample.end
-		i.Continuous.Recoveries = e.recoveries(c)
-	}
-	i.Continuous.Count++
 	current := make(map[string]window)
 	for _, f := range failures {
 		if _, seen := current[f.Dimension]; !seen {
@@ -144,11 +140,13 @@ func (e *Engine) measure(
 				}
 				advanceWindow(&w, p, sample.end, boundary, eligible)
 			}
-			if w.Cap == "" && i.Continuous.Count >= p.MinFailures &&
-				sample.end.Sub(i.Continuous.Start) >= 3*p.After {
-				w.Cap = e.cap(c, i.Continuous.Recoveries)
-				w.Mature = w.Mature || w.Cap != ""
+			run := &w.Continuous
+			if opaque {
+				// Collector outages can alternate with observations of the
+				// underlying failure. Keep their own count until the subject passes.
+				run = &i.CollectorRun
 			}
+			e.advanceCap(c, &w, run, p, sample.end)
 			current[f.Dimension] = w
 		}
 	}
@@ -157,6 +155,22 @@ func (e *Engine) measure(
 	}
 	i.Windows = current
 	i.recordMatureWindows(c.Policy, failures)
+}
+
+func (e *Engine) advanceCap(
+	c *collectionState, w *window, run *failureRun, p config.FailurePolicy, at time.Time,
+) {
+	if len(c.DependsOn) == 0 || w.Cap != "" {
+		return
+	}
+	if run.Start.IsZero() {
+		run.Start, run.Recoveries = at, e.recoveries(c)
+	}
+	run.Count++
+	if run.Count >= p.MinFailures && at.Sub(run.Start) >= 3*p.After {
+		w.Cap = e.cap(c, run.Recoveries)
+		w.Mature = w.Mature || w.Cap != ""
+	}
 }
 
 func (i *Incident) recordMatureWindows(policy config.Policy, failures []Failure) {

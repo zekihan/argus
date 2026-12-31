@@ -171,6 +171,27 @@ func syncResult(status string, since, window time.Duration, values map[string]an
 	}
 }
 
+func (c *Check) progressingResult(key, transition string, now time.Time) string {
+	observed := c.seen.Active(key, true, now)
+	if t, err := kube.ParseTime(transition); err == nil {
+		// A transition first seen in the future stays untrustworthy even
+		// after the clock catches up. A different transition starts anew.
+		reportedFor := c.seen.Active(key+"/"+t.Format(time.RFC3339Nano), true, now)
+		if elapsed := now.Sub(t); elapsed >= reportedFor {
+			observed = elapsed
+		}
+	}
+	window := time.Duration(c.config.ProgressingSeconds) * time.Second
+	if observed <= window {
+		return result.OK
+	}
+	return result.Reason(
+		"progressing",
+		result.Labeled("for", result.Dur(observed.Seconds())),
+		result.Labeled("max", result.Dur(window.Seconds())),
+	)
+}
+
 func (c *Check) application(app Application, now time.Time) result.Item {
 	name := app.Metadata.Name
 	// A replacement Application can reuse the same name between samples.
@@ -204,7 +225,6 @@ func (c *Check) application(app Application, now time.Time) result.Item {
 	drifted := app.Status.Sync.Status == syncOutOfSync
 	since := c.seen.Active(observationKey+"/sync", drifted, now)
 	results["sync"] = syncResult(app.Status.Sync.Status, since, window, values)
-	progressingFor := time.Duration(c.config.ProgressingSeconds) * time.Second
 	switch status := app.Status.Health.Status; status {
 	case "Healthy", "Suspended":
 		results["health"] = result.OK
@@ -214,19 +234,11 @@ func (c *Check) application(app Application, now time.Time) result.Item {
 	case "Missing":
 		results["health"] = result.Reason("missing")
 	case "Progressing":
-		// From the health lastTransitionTime when Argo CD records one.
-		since := c.seen.Active(observationKey+"/progressing", true, now)
-		if t, err := kube.ParseTime(app.Status.Health.LastTransitionTime); err == nil {
-			since = now.Sub(t)
-		}
-		results["health"] = result.OK
-		if since > progressingFor {
-			results["health"] = result.Reason(
-				"progressing",
-				result.Labeled("for", result.Dur(since.Seconds())),
-				result.Labeled("max", result.Dur(progressingFor.Seconds())),
-			)
-		}
+		results["health"] = c.progressingResult(
+			observationKey+"/progressing",
+			app.Status.Health.LastTransitionTime,
+			now,
+		)
 	default:
 		results["health"] = result.Reason("unknown")
 	}

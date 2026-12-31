@@ -395,7 +395,7 @@ func (c *Client) page(
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, &Error{Code: CodeTimeout, Path: path}
+			return nil, &Error{Code: CodeOf(ctx.Err()), Path: path}
 		case <-timer.C:
 		}
 	}
@@ -480,8 +480,8 @@ func (c *Client) doRequest(
 	}
 	response, err := c.HTTP.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, false, &Error{Code: CodeTimeout, Path: path}
+		if cause := ctx.Err(); cause != nil {
+			return nil, false, &Error{Code: CodeOf(cause), Path: path}
 		}
 		return nil, true, transportError(path, err)
 	}
@@ -491,8 +491,8 @@ func (c *Client) doRequest(
 		return nil, retry, apiErr
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 16*1024*1024+1))
-	if ctx.Err() != nil {
-		return nil, false, &Error{Code: CodeTimeout, Path: path}
+	if cause := ctx.Err(); cause != nil {
+		return nil, false, &Error{Code: CodeOf(cause), Path: path}
 	}
 	if len(data) > 16*1024*1024 {
 		return nil, false, &Error{Code: CodeBudget, Path: path}

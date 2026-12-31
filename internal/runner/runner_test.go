@@ -15,6 +15,7 @@ import (
 
 	"github.com/zekihan/argus/internal/kube"
 	"github.com/zekihan/argus/internal/result"
+	"github.com/zekihan/argus/internal/store"
 )
 
 // envelopeOf returns the envelope Lookup served, failing if the payload body
@@ -181,10 +182,57 @@ func TestExpectedItemMissingFromAPublishedSampleFailsClosed(t *testing.T) {
 	collections[0].Items = collections[0].Items[1:]
 	r, _ := newRunner(&fakeCheck{collections: collections}, nil)
 	r.Refresh(t.Context(), "fake")
-	code, body := r.Lookup("things/ns/expected", time.Now())
+	now := time.Now()
+	code, body := r.Lookup("things/ns/expected", now)
 	if envelope := envelopeOf(t, body); code != 503 || envelope.Results["ready"] != "missing" ||
 		envelope.Healthy {
 		t.Fatal("expected item absent from the sample served healthy", code, envelope)
+	}
+	code, body = r.Lookup("things", now)
+	aggregate := envelopeOf(t, body)
+	if code != 503 || aggregate.Results["inventory"] != "missing(1): ns/expected" ||
+		aggregate.Results["ready"] != "1 failing: ns/expected" ||
+		aggregate.Items["ns/other"] != result.OK {
+		t.Errorf("partial aggregate = %d %+v", code, aggregate)
+	}
+	_, index := r.Index(now)
+	if index.Routes["/v1/things"] == result.OK ||
+		index.Routes["/v1/things/ns/expected"] != "ready: missing" {
+		t.Errorf("partial index = %v", index.Routes)
+	}
+}
+
+func TestPartialInventoryPreservesSampleAndRecovers(t *testing.T) {
+	collections := healthyCollections()
+	collections[0].Items[0].Results = nil
+	collections[0].Results = map[string]string{"inventory": "unexpected(1): ns/other"}
+	check := &fakeCheck{collections: collections}
+	r, _ := newRunner(check, nil)
+	var batch store.Batch
+	r.SetSampleSink(func(_ context.Context, b store.Batch) { batch = b })
+	r.Refresh(t.Context(), "fake")
+	code, body := r.Lookup("things", time.Now())
+	aggregate := envelopeOf(t, body)
+	if code != 503 || aggregate.Results["inventory"] != "unexpected(1): ns/other" ||
+		aggregate.Items["ns/expected"] != "ready: missing" || len(aggregate.Items) != 2 {
+		t.Error(aggregate.Results, aggregate.Items)
+	}
+	if collections[0].Items[0].Results != nil {
+		t.Error("publication changed the collector's sample")
+	}
+	var missing int
+	for _, sample := range batch.Samples {
+		if sample.Item == "ns/expected" && sample.Failures["collection"] == "missing" {
+			missing++
+		}
+	}
+	if missing != 1 {
+		t.Errorf("missing samples = %d, want 1", missing)
+	}
+	check.collections = healthyCollections()
+	r.Refresh(t.Context(), "fake")
+	if code, _ := r.Lookup("things", time.Now()); code != 200 {
+		t.Fatalf("complete sample did not recover: %d", code)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/zekihan/argus/internal/alert"
 	"github.com/zekihan/argus/internal/config"
 	"github.com/zekihan/argus/internal/server"
+	"github.com/zekihan/argus/internal/store"
 )
 
 func TestAlertCollectionsRequiresRegisteredCheckSettings(t *testing.T) {
@@ -105,4 +106,93 @@ func TestSelfTestMetricExpiresBetweenTicks(t *testing.T) {
 	scrape("1")
 	now = now.Add(time.Hour)
 	scrape("0")
+}
+
+func TestItemHealthMetricsFollowTheCurrentInventory(t *testing.T) {
+	now := time.Now()
+	reg := metrics.New()
+	e, err := alert.New(t.Context(), alert.Options{
+		Config: config.Alerting{Mode: config.ModeOn},
+		Collections: []alert.Collection{
+			{
+				Route:    "group",
+				Unit:     config.UnitCollection,
+				Interval: time.Minute,
+				MaxAge:   3 * time.Minute,
+			},
+			{
+				Route:    "single",
+				Unit:     config.UnitCollection,
+				Interval: time.Minute,
+				MaxAge:   3 * time.Minute,
+			},
+		},
+		Metrics: reg, Now: func() time.Time { return now },
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (&alertRuntime{engine: e}).metricsHandler(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			reg.WritePrometheus(w)
+		}),
+	)
+	scrape := func() string {
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(
+			resp,
+			httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil),
+		)
+		return resp.Body.String()
+	}
+	observe := func(dimension string) {
+		summary := store.Sample{
+			Collection: "group", Healthy: true, StartedAt: now, EndedAt: now,
+			Dimensions: map[string]string{"inventory": "ok"},
+		}
+		single := store.Sample{Collection: "single", Healthy: true, StartedAt: now, EndedAt: now}
+		batch := store.Batch{
+			Samples: []store.Sample{single}, Summaries: []store.Sample{summary},
+			Inventory: map[string][]string{"group": {}},
+		}
+		if dimension != "" {
+			batch.Inventory["group"] = []string{"one"}
+			batch.Samples = append(batch.Samples, store.Sample{
+				Collection: "group", Item: "one", Healthy: true, StartedAt: now, EndedAt: now,
+				Dimensions: map[string]string{dimension: "ok"},
+			})
+		}
+		e.Observe(t.Context(), batch)
+	}
+	const item = `argus_item_healthy{collection="group",item="one"} `
+	const ready = `argus_dimension_healthy{collection="group",dimension="ready",item="one"} `
+	const singleton = `argus_item_healthy{collection="single",item=""} `
+	const count = `argus_item_samples_total{collection="group",healthy="true",item="one"} `
+	observe("ready")
+	if body := scrape(); !strings.Contains(body, item+"1") ||
+		!strings.Contains(body, singleton+"1") ||
+		!strings.Contains(body, ready+"1") {
+		t.Fatal(body)
+	}
+	now = now.Add(4 * time.Minute)
+	if body := scrape(); !strings.Contains(body, item+"0") || !strings.Contains(body, ready+"0") {
+		t.Errorf("expired gauges before the next tick: %s", body)
+	}
+	e.Tick(t.Context(), now)
+	now = now.Add(time.Minute)
+	observe("available")
+	if body := scrape(); !strings.Contains(body, item+"1") || strings.Contains(body, ready) ||
+		strings.Contains(body, `collection="group",item=""`) {
+		t.Errorf("gauges after recovery: %s", body)
+	}
+	now = now.Add(time.Minute)
+	observe("")
+	if body := scrape(); strings.Contains(body, item) ||
+		strings.Contains(
+			body,
+			`argus_dimension_healthy{collection="group"`,
+		) || !strings.Contains(body, count+"2") {
+		t.Errorf("gauges and counters after retirement: %s", body)
+	}
 }

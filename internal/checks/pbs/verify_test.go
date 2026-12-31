@@ -82,6 +82,23 @@ func TestVerification(t *testing.T) {
 			oldest: recent,
 		},
 		{
+			name: "future verification",
+			snapshots: []Snapshot{
+				verified("truenas", "vm", "100", recent, now.Add(day)),
+			},
+			want: "verify_unreadable(1)",
+		},
+		{
+			name: "only trusted times contribute to oldest verification",
+			snapshots: []Snapshot{
+				verified("truenas", "vm", "100", recent, now),
+				verified("truenas", "vm", "100", now.Add(-day), now.Add(time.Second)),
+				verified("truenas", "vm", "100", now.Add(-2*day), time.Time{}),
+			},
+			want:   "verify_unreadable(2)",
+			oldest: now,
+		},
+		{
 			name: "unverified within grace",
 			snapshots: []Snapshot{
 				verified("truenas", "vm", "100", now.Add(-3*day), now.Add(-3*day)),

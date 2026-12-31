@@ -142,6 +142,36 @@ func TestScheduledBackupTimestampAgainstCollectionTime(t *testing.T) {
 	}
 }
 
+func TestUndatedBackupFailureCannotBeSuperseded(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, completion string
+		failed, runs            int
+		want                    string
+		status                  int
+	}{
+		{"success on other schedule", "", "", 1, 2, "invalid_timestamp", 503},
+		{"success on same schedule", "invalid", "invalid", 1, 3, "invalid_timestamp", 503},
+		{"pending", "", "", 0, 2, "ok", 200},
+		{"usable completion", "", "2026-11-07T09:00:00Z", 1, 3, "ok", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := decode(t, clusterJSON)
+			backups := cluster.Status.PGBackRest.ScheduledBackups[:tc.runs]
+			backups[1].StartTime, backups[1].CompletionTime = tc.start, tc.completion
+			backups[1].Failed = tc.failed
+			cluster.Status.PGBackRest.ScheduledBackups = backups
+			h, results := run(t, cluster)
+			if code, _ := h.Get(
+				t,
+				Route,
+			); results["scheduled_backups"] != tc.want ||
+				code != tc.status {
+				t.Fatal(results, code)
+			}
+		})
+	}
+}
+
 func TestInventoryDriftBothWays(t *testing.T) {
 	other := decode(t, clusterJSON)
 	other.Metadata.Namespace, other.Metadata.Name = "app", "app"
