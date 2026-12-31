@@ -529,6 +529,52 @@ func TestCanceledBodyReadIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestCallerCancellationLeavesAPIHealthUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, failure string
+		body, deadline      bool
+	}{
+		{"canceled request", CodeClient, "", false, false},
+		{"canceled body", CodeClient, "", true, false},
+		{"deadline", CodeTimeout, CodeTimeout, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if tc.deadline {
+				ctx, cancel = context.WithDeadline(t.Context(), time.Time{})
+			} else {
+				ctx, cancel = context.WithCancel(t.Context())
+			}
+			defer cancel()
+			client := &Client{
+				BaseURL: "https://api.example",
+				HTTP: &http.Client{
+					Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+						cancel()
+						if !tc.body {
+							return nil, r.Context().Err()
+						}
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Body:       io.NopCloser(iotest.ErrReader(r.Context().Err())),
+						}, nil
+					}),
+				},
+			}
+			data, retry, err := client.request(ctx, http.MethodGet, "/api/v1/nodes", nil, nil, nil)
+			if data != nil || retry || CodeOf(err) != tc.code {
+				t.Errorf("data = %v, retry = %v, error = %v", data, retry, err)
+			}
+			h := client.Health(time.Time{})
+			if h.FailureCode != tc.failure || h.LastFailure.IsZero() != (tc.failure == "") ||
+				!h.LastSuccess.IsZero() {
+				t.Errorf("unexpected API health: %+v", h)
+			}
+		})
+	}
+}
+
 func TestBodyReadTimeoutOnlyTripsAPIGateForCoreAPI(t *testing.T) {
 	for _, tc := range []struct {
 		path        string
