@@ -117,6 +117,7 @@ type collectionState struct {
 
 type sampleState struct {
 	last, staleAt time.Time
+	healthy       bool
 	dimensions    map[string]string
 	failures      []StatusFailure
 	latency       *time.Duration

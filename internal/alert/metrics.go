@@ -1,6 +1,7 @@
 package alert
 
 import (
+	"io"
 	"strconv"
 	"time"
 
@@ -16,30 +17,59 @@ func (e *Engine) observeSample(sample store.Sample) {
 	if e.metrics == nil {
 		return
 	}
-	labels := metrics.Labels{collectionDimension: sample.Collection, itemLabel: sample.Item}
-	e.metrics.Gauge("argus_item_healthy", labels).Set(gauge(sample.Healthy))
 	e.metrics.Counter("argus_item_samples_total", metrics.Labels{
 		collectionDimension: sample.Collection, itemLabel: sample.Item,
 		"healthy": strconv.FormatBool(sample.Healthy),
 	}).Inc()
-	for dimension, code := range sample.Dimensions {
-		e.metrics.Gauge("argus_dimension_healthy", metrics.Labels{
-			collectionDimension: sample.Collection, itemLabel: sample.Item, "dimension": dimension,
-		}).Set(gauge(result.Healthy(code)))
-	}
 }
 
-func (e *Engine) observeStale(c *collectionState, item string, state *sampleState) {
+type itemHealth struct {
+	route, name    string
+	healthy, fresh bool
+	dimensions     map[string]string
+}
+
+func (e *Engine) itemHealthSnapshot() []itemHealth {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.now()
+	var items []itemHealth
+	for _, c := range e.collections {
+		if !c.enabled() && c.ItemSettings == nil {
+			continue
+		}
+		for name, state := range c.items {
+			if state.last.IsZero() || (name == "" && c.hasSummary) {
+				continue
+			}
+			age := now.Sub(state.last)
+			items = append(items, itemHealth{
+				route: c.Route, name: name,
+				healthy: state.healthy, dimensions: state.dimensions,
+				fresh: age >= -time.Minute && age <= c.forItem(name).MaxAge,
+			})
+		}
+	}
+	return items
+}
+
+// WriteItemMetrics exports only the current inventory. Counters stay in the
+// long-lived registry, while retired items and dimensions leave the gauges.
+func (e *Engine) WriteItemMetrics(w io.Writer) {
 	if e.metrics == nil {
 		return
 	}
-	e.metrics.Gauge("argus_item_healthy", metrics.Labels{collectionDimension: c.Route, itemLabel: item}).
-		Set(0)
-	for dimension := range state.dimensions {
-		e.metrics.Gauge("argus_dimension_healthy", metrics.Labels{
-			collectionDimension: c.Route, itemLabel: item, "dimension": dimension,
-		}).Set(0)
+	snapshot := metrics.New()
+	for _, item := range e.itemHealthSnapshot() {
+		labels := metrics.Labels{collectionDimension: item.route, itemLabel: item.name}
+		snapshot.Gauge("argus_item_healthy", labels).Set(gauge(item.fresh && item.healthy))
+		for dimension, code := range item.dimensions {
+			snapshot.Gauge("argus_dimension_healthy", metrics.Labels{
+				collectionDimension: item.route, itemLabel: item.name, "dimension": dimension,
+			}).Set(gauge(item.fresh && result.Healthy(code)))
+		}
 	}
+	snapshot.WritePrometheus(w)
 }
 
 func (e *Engine) observeIncident(i *Incident) {

@@ -175,8 +175,7 @@ func (e *Engine) recordSamples(c *collectionState, b *batchObservation) {
 			c.summarySince = b.start
 		}
 		c.last, c.hasSummary, c.collectionFailed = b.end, true, bad
-		state := c.item("")
-		state.last, state.dimensions = b.end, b.summary.Dimensions
+		c.item("").last = b.end
 	}
 	for _, item := range slices.Sorted(maps.Keys(b.items)) {
 		sample := b.items[item]
@@ -187,6 +186,7 @@ func (e *Engine) recordSamples(c *collectionState, b *batchObservation) {
 		}
 		state.record(sample, c.forItem(item).MaxAge)
 		state.last, state.dimensions = sample.EndedAt, sample.Dimensions
+		state.healthy = sample.Healthy
 		state.staleAt = time.Time{}
 		if c.enabled() || c.ItemSettings != nil {
 			e.observeSample(sample)
@@ -324,7 +324,6 @@ func (e *Engine) staleCollection(ctx context.Context, c *collectionState, now ti
 			(!sample.staleAt.IsZero() && now.Sub(sample.staleAt) < item.Interval) {
 			continue
 		}
-		e.observeStale(c, name, sample)
 		sample.staleAt = now
 		if !item.enabled() || e.blocked(item, now) != "" {
 			continue
