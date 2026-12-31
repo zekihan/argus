@@ -171,11 +171,17 @@ func syncResult(status string, since, window time.Duration, values map[string]an
 	}
 }
 
-func progressingResult(transition string, now time.Time, observed, window time.Duration) string {
-	// Use the observed window if the transition is missing or in the future.
-	if t, err := kube.ParseTime(transition); err == nil && !t.After(now) {
-		observed = now.Sub(t)
+func (c *Check) progressingResult(key, transition string, now time.Time) string {
+	observed := c.seen.Active(key, true, now)
+	if t, err := kube.ParseTime(transition); err == nil {
+		// A transition first seen in the future stays untrustworthy even
+		// after the clock catches up. A different transition starts anew.
+		reportedFor := c.seen.Active(key+"/"+t.Format(time.RFC3339Nano), true, now)
+		if elapsed := now.Sub(t); elapsed >= reportedFor {
+			observed = elapsed
+		}
 	}
+	window := time.Duration(c.config.ProgressingSeconds) * time.Second
 	if observed <= window {
 		return result.OK
 	}
@@ -219,7 +225,6 @@ func (c *Check) application(app Application, now time.Time) result.Item {
 	drifted := app.Status.Sync.Status == syncOutOfSync
 	since := c.seen.Active(observationKey+"/sync", drifted, now)
 	results["sync"] = syncResult(app.Status.Sync.Status, since, window, values)
-	progressingFor := time.Duration(c.config.ProgressingSeconds) * time.Second
 	switch status := app.Status.Health.Status; status {
 	case "Healthy", "Suspended":
 		results["health"] = result.OK
@@ -229,12 +234,10 @@ func (c *Check) application(app Application, now time.Time) result.Item {
 	case "Missing":
 		results["health"] = result.Reason("missing")
 	case "Progressing":
-		since := c.seen.Active(observationKey+"/progressing", true, now)
-		results["health"] = progressingResult(
+		results["health"] = c.progressingResult(
+			observationKey+"/progressing",
 			app.Status.Health.LastTransitionTime,
 			now,
-			since,
-			progressingFor,
 		)
 	default:
 		results["health"] = result.Reason("unknown")

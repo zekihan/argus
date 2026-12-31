@@ -172,6 +172,22 @@ func TestFutureTransitionUsesObservedProgressingWindow(t *testing.T) {
 			t.Fatalf("minute %d: health = %s, want %s", minute, r["health"], want)
 		}
 	}
+	if r := results(
+		t,
+		check,
+		apps,
+		now.Add(time.Hour),
+		"auto",
+	); r["health"] != "progressing(for 1h0m, max 15m)" {
+		t.Errorf(
+			"unchanged transition reset the observed window when the clock caught up: %s",
+			r["health"],
+		)
+	}
+	apps[0].Status.Health.LastTransitionTime = now.Add(61 * time.Minute).Format(time.RFC3339)
+	if r := results(t, check, apps, now.Add(62*time.Minute), "auto"); r["health"] != "ok" {
+		t.Errorf("new transition retained the previous window: %s", r["health"])
+	}
 }
 
 func TestHealthAndOperation(t *testing.T) {
