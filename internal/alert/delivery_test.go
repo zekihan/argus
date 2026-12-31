@@ -440,6 +440,144 @@ func assertOverflow(t *testing.T, s *scenario, rows []store.OutboxPart) {
 	}
 }
 
+func (s *scenario) rateLimitNext(kind string) {
+	s.t.Helper()
+	part := s.e.claim(s.t.Context(), s.now)
+	if part == nil || part.Kind != kind {
+		s.t.Fatalf("wanted queued %s, got %+v", kind, part)
+	}
+	s.e.finish(s.t.Context(), part, telegram.Outcome{
+		Code: telegram.RateLimited, RetryAfter: 90 * time.Second,
+	}, s.now)
+}
+
+func TestDelayedReminderYieldsToResolution(t *testing.T) {
+	spec := collection(testCheck, 0, 0, 1)
+	spec.Policy.Failure.Reminder = time.Minute
+	s := newScenario(t, spec)
+	s.persist()
+	s.delivery(&loadNotifier{}, false)
+	s.sample(testCheck, testDim)
+	s.tick()
+	if !s.sendOne() {
+		t.Fatal("missing initial delivery")
+	}
+	s.at(1)
+	s.sample(testCheck, testDim)
+	s.tick()
+	s.rateLimitNext(kindReminder)
+	s.at(2)
+	s.sample(testCheck)
+	s.tick()
+	s.at(3)
+	part := s.e.claim(t.Context(), s.now)
+	if part == nil || part.Kind != kindResolved || !strings.Contains(part.Text, "resolved:") {
+		t.Fatalf("expected resolution after rate limit, got %+v", part)
+	}
+	s.e.finish(t.Context(), part, telegram.Outcome{Code: telegram.OK}, s.now)
+	s.tick()
+	if len(s.storedOutbox()) != 0 {
+		t.Fatal("recovery left pending work")
+	}
+}
+
+func TestMaintenanceStopsQueuedFiringBeforeRetry(t *testing.T) {
+	for _, tick := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tick=%t", tick), func(t *testing.T) {
+			s := newScenario(t, collection(testCheck, 0, 0, 1))
+			s.cfg.Maintenance = []config.Maintenance{{
+				Name: "work", Weekdays: []string{"mon"}, Start: "06:01", Minutes: 5,
+			}}
+			s.persist()
+			s.delivery(&loadNotifier{}, false)
+			s.sample(testCheck, testDim)
+			s.tick()
+			s.rateLimitNext(kindFiring)
+			s.at(2)
+			s.sample(testCheck, testDim)
+			if tick {
+				s.tick()
+			}
+			if p := s.e.claim(t.Context(), s.now); p != nil {
+				t.Fatalf("claimed %s during maintenance", p.Kind)
+			}
+			s.at(6)
+			s.sample(testCheck, testDim)
+			s.tick()
+			if p := s.e.claim(t.Context(), s.now); p == nil || p.Kind != kindFiring {
+				t.Fatal("undelivered firing did not return when maintenance ended")
+			}
+		})
+	}
+}
+
+func TestRecoveryInMaintenanceOnlyResolvesDeliveredIncidents(t *testing.T) {
+	for _, delivered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("delivered=%t", delivered), func(t *testing.T) {
+			s := newScenario(t, collection(testCheck, 0, 0, 1))
+			s.cfg.Maintenance = []config.Maintenance{{
+				Name: "work", Weekdays: []string{"mon"}, Start: "06:01", Minutes: 5,
+			}}
+			s.persist()
+			s.delivery(&loadNotifier{}, false)
+			s.sample(testCheck, testDim)
+			s.tick()
+			if delivered && !s.sendOne() {
+				t.Fatal("missing delivery")
+			}
+			s.at(1)
+			s.sample(testCheck)
+			s.tick()
+			p := s.e.claim(t.Context(), s.now)
+			if delivered && (p == nil || p.Kind != kindResolved) {
+				t.Fatal("maintenance blocked a resolution")
+			}
+			if !delivered && p != nil {
+				t.Fatalf(
+					"sent %s for an undelivered incident that recovered in maintenance",
+					p.Kind,
+				)
+			}
+		})
+	}
+}
+
+func TestDelayedBatchDropsOnlyRecoveredReminder(t *testing.T) {
+	spec := collection(testCheck, 0, 0, 1)
+	spec.Unit = config.UnitItem
+	spec.Policy.Failure.Reminder = time.Minute
+	s := newScenario(t, spec)
+	s.persist()
+	s.delivery(&loadNotifier{}, false)
+	for minute := range 2 {
+		s.at(minute)
+		s.send(
+			sample(testCheck, "a", s.now, s.now, testDim),
+			sample(testCheck, "b", s.now, s.now, testDim),
+		)
+		s.tick()
+		if minute == 0 && !s.sendOne() {
+			t.Fatal("missing initial delivery")
+		}
+	}
+	s.rateLimitNext(kindReminder)
+	s.at(2)
+	s.send(sample(testCheck, "a", s.now, s.now))
+	s.tick()
+	s.at(3)
+	first := s.e.claim(t.Context(), s.now)
+	if first == nil || first.Kind != kindReminder || len(first.IncidentIDs) != 1 ||
+		!strings.Contains(first.Text, "FIRING 1") || !strings.Contains(first.Text, "check/b:") ||
+		strings.Contains(first.Text, "check/a:") {
+		t.Fatalf("expected only b's reminder, got %+v", first)
+	}
+	s.e.finish(t.Context(), first, telegram.Outcome{Code: telegram.OK}, s.now)
+	second := s.e.claim(t.Context(), s.now)
+	if second == nil || second.Kind != kindResolved || !strings.Contains(second.Text, "check/a") {
+		t.Fatalf("expected a's resolution, got %+v", second)
+	}
+}
+
 func TestWANOutageCollapseKeepsBatchHeader(t *testing.T) {
 	spec := collection(testCheck, 0, 0, 1)
 	spec.Unit = config.UnitItem
