@@ -20,9 +20,10 @@ func (e *Engine) evaluate(
 		return
 	}
 	if sample.unobservedItem(c, s.key.Item) {
-		// The summary owns the collector failure and suppresses these items.
-		if i != nil {
-			i.Last, i.fresh = sample.end, true
+		// A collector failure cannot confirm a restored item or move the
+		// timestamp used to measure its restart gap.
+		if i != nil && i.fresh {
+			i.Last = sample.end
 			e.mark(i)
 		}
 		return
@@ -30,10 +31,7 @@ func (e *Engine) evaluate(
 	failures := sample.alertFailures(c)
 	opaque := sample.collectorFailure()
 	if len(failures) == 0 && !continuesThroughCollectionError(i, opaque) {
-		if i != nil {
-			i.sampleStart = sample.start
-		}
-		e.passing(ctx, c, s, sample.end)
+		e.passing(ctx, c, s, sample)
 		return
 	}
 	if i == nil {
@@ -97,11 +95,13 @@ func (e *Engine) prepareFailure(c *collectionState, i *Incident, at time.Time) {
 	i.fresh, i.Last, i.Passed = true, at, time.Time{}
 }
 
-func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, at time.Time) {
+func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, sample observation) {
 	i := s.current
 	if i == nil {
 		return
 	}
+	i.sampleStart = sample.start
+	at := sample.end
 	if !i.fresh || i.Passed.IsZero() {
 		i.Passed = at
 	}
