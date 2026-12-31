@@ -79,7 +79,7 @@ func resumeGap(interval time.Duration) time.Duration {
 
 func (e *Engine) prepareFailure(c *collectionState, i *Incident, at time.Time) {
 	if !i.fresh && at.Sub(i.Last) > resumeGap(c.Interval) {
-		i.Continuous = failureRun{}
+		i.CollectorRun = failureRun{}
 		for dim, w := range i.Windows {
 			if !w.Mature || i.delivered().Level == none {
 				delete(i.Windows, dim)
@@ -110,7 +110,7 @@ func (e *Engine) passing(ctx context.Context, c *collectionState, s *subject, sa
 	i.Level, i.CappedBy = none, ""
 	i.Windows, i.Failures, i.Items = make(map[string]window), nil, nil
 	i.unknownFailures = nil
-	i.Continuous = failureRun{}
+	i.CollectorRun = failureRun{}
 	if i.Fired.IsZero() || at.Sub(i.Passed) >= c.Policy.ResolveAfter {
 		e.close(ctx, s, i, at, "healthy")
 		if g := e.gates[c.Gate]; g != nil && !i.Fired.IsZero() {
@@ -144,7 +144,7 @@ func (e *Engine) measure(
 			if opaque {
 				// Collector outages can alternate with observations of the
 				// underlying failure. Keep their own count until the subject passes.
-				run = &i.Continuous
+				run = &i.CollectorRun
 			}
 			e.advanceCap(c, &w, run, p, sample.end)
 			current[f.Dimension] = w

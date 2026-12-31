@@ -145,14 +145,16 @@ type Incident struct {
 	Level    level         `json:"level"`
 	Reminder time.Duration `json:"reminder"`
 
-	Continuous  failureRun        `json:"continuous,omitzero"`
-	Windows     map[string]window `json:"windows,omitempty"`
-	Failures    []Failure         `json:"failures,omitempty"`
-	Items       []string          `json:"items,omitempty"`
-	CappedBy    string            `json:"cappedBy,omitempty"`
-	Suppression Suppression       `json:"suppression"`
-	Real        Delivery          `json:"real"`
-	Shadow      Delivery          `json:"shadow"`
+	// The legacy "continuous" field includes unrelated dimensions. Leave it
+	// to the document's unknown-field handling for older readers.
+	CollectorRun failureRun        `json:"collectorRun,omitzero"`
+	Windows      map[string]window `json:"windows,omitempty"`
+	Failures     []Failure         `json:"failures,omitempty"`
+	Items        []string          `json:"items,omitempty"`
+	CappedBy     string            `json:"cappedBy,omitempty"`
+	Suppression  Suppression       `json:"suppression"`
+	Real         Delivery          `json:"real"`
+	Shadow       Delivery          `json:"shadow"`
 
 	sampleStart     time.Time
 	fresh           bool

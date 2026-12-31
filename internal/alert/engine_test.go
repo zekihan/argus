@@ -348,6 +348,60 @@ func TestGateCapCountsRecoveriesSinceDimensionFailed(t *testing.T) {
 	}
 }
 
+func TestLegacyIncidentRunCannotCapFirstCollectorFailure(t *testing.T) {
+	s := gatedScenario(t)
+	s.specs[1].Policy.Failure.After = time.Hour
+	s.specs[1].Policy.Dimensions = map[string]config.DimensionOverride{
+		collectionDimension: {AfterSeconds: new(180)},
+	}
+	s.persist()
+	for minute := range 9 {
+		s.at(minute)
+		if minute == 1 || minute == 5 {
+			s.sample(testGate, testDim)
+		} else {
+			s.sample(testGate)
+		}
+		s.sample(testCheck, testDim)
+		s.empty()
+	}
+	// Older documents counted every failure in one incident-wide run.
+	i := s.e.collections[testCheck].subject("").current
+	raw, err := json.Marshal(map[string]any{
+		"id":      i.ID,
+		"key":     i.Key,
+		"state":   pending,
+		"started": monday,
+		"last":    s.now,
+		"windows": map[string]window{
+			testDim: {Eligible: monday.Add(6 * time.Minute), EligibleCount: 3},
+		},
+		"continuous": failureRun{
+			Start:      monday,
+			Count:      9,
+			Recoveries: map[string]uint64{testGate: 0},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.WriteAlerts(t.Context(), store.AlertWrite{Incidents: []store.Incident{{
+		ID: i.ID, Collection: testCheck, Active: true, Document: raw,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	s.at(9)
+	s.start()
+	s.sample(testGate)
+	s.sample(testCheck, collectionDimension)
+	s.empty()
+	rows, err := s.db.ActiveIncidents(t.Context())
+	if err != nil || len(rows) != 1 ||
+		!strings.Contains(string(rows[0].Document), `"continuous":`) {
+		t.Fatalf("legacy run was not preserved for rollback: %v", err)
+	}
+}
+
 func TestDimensionCapSurvivesShortRestart(t *testing.T) {
 	s := gatedScenario(t)
 	s.persist()
